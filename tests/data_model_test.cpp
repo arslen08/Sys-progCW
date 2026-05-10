@@ -1,0 +1,157 @@
+#include "column.hpp"
+#include "database.hpp"
+#include "dbms.hpp"
+#include "row.hpp"
+#include "table.hpp"
+#include "value.hpp"
+
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+static int failures = 0;
+
+#define EXPECT_THROW(code, label)                                              \
+    do {                                                                       \
+        try {                                                                  \
+            code;                                                              \
+            std::cout << "FAIL: " << label                                     \
+                      << " — no exception was thrown\n";                       \
+            ++failures;                                                        \
+        } catch (const std::exception& e) {                                    \
+            std::cout << "OK:   " << label << " — " << e.what() << "\n";       \
+        }                                                                      \
+    } while (0)
+
+#define EXPECT_EQ(actual, expected, label)                                     \
+    do {                                                                       \
+        if ((actual) != (expected)) {                                          \
+            std::cout << "FAIL: " << label                                     \
+                      << " — got " << (actual)                                 \
+                      << ", expected " << (expected) << "\n";                  \
+            ++failures;                                                        \
+        } else {                                                               \
+            std::cout << "OK:   " << label << " = " << (actual) << "\n";       \
+        }                                                                      \
+    } while (0)
+
+#define SECTION(name) std::cout << "\n=== " << name << " ===\n"
+
+int main() {
+    try {
+        SECTION("Value: фабрики и геттеры");
+        Value v_null = Value::makeNull();
+        Value v_int  = Value::makeInt(42);
+        Value v_str  = Value::makeString("hello");
+
+        EXPECT_EQ(v_null.isNull(), true,  "isNull(null)");
+        EXPECT_EQ(v_int.isNull(),  false, "isNull(int)");
+        EXPECT_EQ(v_int.asInt(),   42,    "asInt(42)");
+        EXPECT_EQ(v_str.asString(), std::string("hello"), "asString(hello)");
+        EXPECT_EQ(v_null.toString(), std::string("null"), "toString(null)");
+
+        SECTION("Value: ошибки доступа");
+        EXPECT_THROW(v_null.asInt(),    "asInt on NULL");
+        EXPECT_THROW(v_str.asInt(),     "asInt on String");
+        EXPECT_THROW(v_int.asString(),  "asString on Int");
+
+        SECTION("Value: сравнения");
+        EXPECT_EQ(Value::makeInt(5).equals(Value::makeInt(5)), true,  "5 == 5");
+        EXPECT_EQ(Value::makeInt(5).equals(Value::makeInt(6)), false, "5 == 6");
+        EXPECT_EQ(Value::makeInt(5).less(Value::makeInt(6)),   true,  "5 < 6");
+        EXPECT_EQ(v_null.equals(v_int),  false, "null == 5");
+        EXPECT_EQ(v_int.equals(v_null),  false, "5 == null");
+        EXPECT_EQ(v_null.equals(v_null), false, "null == null (SQL semantics)");
+        EXPECT_THROW(v_int.equals(v_str), "equals: int vs string");
+        EXPECT_THROW(v_int.less(v_str),   "less: int vs string");
+
+        SECTION("Column: INDEXED forces NOT_NULL");
+        Column col_idx("id", DataType::Int, /*notNull=*/false, /*indexed=*/true);
+        EXPECT_EQ(col_idx.isIndexed(), true, "isIndexed");
+        EXPECT_EQ(col_idx.isNotNull(), true, "isNotNull (forced by INDEXED)");
+
+        SECTION("Table: создание и валидная вставка");
+        std::vector<Column> schema;
+        schema.emplace_back("id",   DataType::Int,    /*notNull=*/true);
+        schema.emplace_back("name", DataType::String, /*notNull=*/true);
+        schema.emplace_back("age",  DataType::Int,    /*notNull=*/false);
+
+        Table users("users", std::move(schema));
+        EXPECT_EQ(users.name(), std::string("users"), "table name");
+        EXPECT_EQ(users.columns().size(), std::size_t(3), "column count");
+        EXPECT_EQ(users.columnIndex("name").has_value(), true, "columnIndex(name)");
+        EXPECT_EQ(*users.columnIndex("name"), std::size_t(1), "columnIndex(name) value");
+        EXPECT_EQ(users.columnIndex("nope").has_value(), false, "columnIndex(nope)");
+
+        users.insertRow(Row({Value::makeInt(1), Value::makeString("Anya"), Value::makeInt(25)}));
+        users.insertRow(Row({Value::makeInt(2), Value::makeString("Petya"), Value::makeNull()}));
+        EXPECT_EQ(users.rows().size(), std::size_t(2), "rows after 2 inserts");
+
+        SECTION("Table: ошибки валидации");
+        EXPECT_THROW(
+            users.insertRow(Row({Value::makeInt(3), Value::makeString("X")})),
+            "INSERT: too few values");
+        EXPECT_THROW(
+            users.insertRow(Row({Value::makeInt(3), Value::makeString("X"),
+                                 Value::makeInt(20), Value::makeInt(99)})),
+            "INSERT: too many values");
+        EXPECT_THROW(
+            users.insertRow(Row({Value::makeString("not_int"),
+                                 Value::makeString("X"), Value::makeInt(20)})),
+            "INSERT: type mismatch");
+        EXPECT_THROW(
+            users.insertRow(Row({Value::makeNull(), Value::makeString("X"),
+                                 Value::makeInt(20)})),
+            "INSERT: NULL in NOT_NULL");
+        EXPECT_EQ(users.rows().size(), std::size_t(2), "rows unchanged after failed inserts");
+
+        SECTION("Database: создание/удаление таблиц");
+        Database shop("shop");
+        shop.createTable("users", {
+            Column("id",   DataType::Int,    true),
+            Column("name", DataType::String, true),
+        });
+        shop.createTable("orders", {
+            Column("id",     DataType::Int, true),
+            Column("amount", DataType::Int, false),
+        });
+        EXPECT_EQ(shop.hasTable("users"),   true,  "hasTable(users)");
+        EXPECT_EQ(shop.hasTable("missing"), false, "hasTable(missing)");
+        EXPECT_THROW(
+            shop.createTable("users", {Column("x", DataType::Int)}),
+            "Database: duplicate table");
+        EXPECT_THROW(shop.getTable("missing"),  "Database: getTable on missing");
+        EXPECT_THROW(shop.dropTable("missing"), "Database: dropTable on missing");
+        shop.dropTable("orders");
+        EXPECT_EQ(shop.hasTable("orders"), false, "hasTable(orders) after drop");
+
+        SECTION("DBMS: createDatabase / use / current");
+        DBMS dbms;
+        EXPECT_THROW(dbms.currentDatabase(),     "DBMS: currentDatabase before USE");
+        EXPECT_THROW(dbms.useDatabase("nope"),   "DBMS: USE on missing");
+        dbms.createDatabase("shop");
+        dbms.createDatabase("inventory");
+        EXPECT_THROW(dbms.createDatabase("shop"), "DBMS: duplicate database");
+        EXPECT_EQ(dbms.hasCurrentDatabase(), false, "hasCurrentDatabase before USE");
+        dbms.useDatabase("shop");
+        EXPECT_EQ(dbms.currentDatabaseName(), std::string("shop"), "currentDatabaseName");
+        EXPECT_EQ(dbms.currentDatabase().name(), std::string("shop"), "currentDatabase().name()");
+
+        SECTION("DBMS: dropDatabase сбрасывает текущую");
+        dbms.dropDatabase("shop");
+        EXPECT_EQ(dbms.hasCurrentDatabase(), false, "hasCurrentDatabase after DROP of current");
+        EXPECT_THROW(dbms.currentDatabase(), "currentDatabase after DROP");
+        dbms.useDatabase("inventory");
+        dbms.createDatabase("temp_db");
+        dbms.dropDatabase("temp_db");
+        EXPECT_EQ(dbms.currentDatabaseName(), std::string("inventory"),
+                  "currentDb unchanged after DROP non-current");
+
+        std::cout << "\n=== Total failures: " << failures << " ===\n";
+        return failures;
+
+    } catch (const std::exception& e) {
+        std::cerr << "FATAL: unexpected exception: " << e.what() << "\n";
+        return 1;
+    }
+}
