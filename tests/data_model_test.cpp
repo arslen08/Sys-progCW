@@ -4,6 +4,7 @@
 #include "row.hpp"
 #include "table.hpp"
 #include "value.hpp"
+#include "json_writer.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -148,6 +149,48 @@ int main() {
                   "currentDb unchanged after DROP non-current");
 
         std::cout << "\n=== Total failures: " << failures << " ===\n";
+
+        SECTION("JSON: valueToJson");
+        EXPECT_EQ(valueToJson(Value::makeNull()),       std::string("null"),    "null");
+        EXPECT_EQ(valueToJson(Value::makeInt(42)),      std::string("42"),      "int 42");
+        EXPECT_EQ(valueToJson(Value::makeInt(-7)),      std::string("-7"),      "int -7");
+        EXPECT_EQ(valueToJson(Value::makeString("hi")), std::string("\"hi\""),  "simple string");
+
+        // Экранирование
+        EXPECT_EQ(valueToJson(Value::makeString("a\"b")),
+                std::string("\"a\\\"b\""), "escape quote");
+        EXPECT_EQ(valueToJson(Value::makeString("a\\b")),
+                std::string("\"a\\\\b\""), "escape backslash");
+        EXPECT_EQ(valueToJson(Value::makeString("a\nb")),
+                std::string("\"a\\nb\""), "escape newline");
+
+        SECTION("JSON: rowToJson и rowsToJson");
+        std::vector<Column> json_schema;
+        json_schema.emplace_back("id",   DataType::Int,    true);
+        json_schema.emplace_back("name", DataType::String, true);
+        json_schema.emplace_back("age",  DataType::Int,    false);
+
+        Row r1({Value::makeInt(1), Value::makeString("Anya"), Value::makeInt(25)});
+        Row r2({Value::makeInt(2), Value::makeString("Petya"), Value::makeNull()});
+
+        EXPECT_EQ(rowToJson(r1, json_schema),
+                std::string("{\"id\": 1, \"name\": \"Anya\", \"age\": 25}"),
+                "rowToJson r1");
+        EXPECT_EQ(rowToJson(r2, json_schema),
+                std::string("{\"id\": 2, \"name\": \"Petya\", \"age\": null}"),
+                "rowToJson r2");
+
+        std::vector<Row> rows = {r1, r2};
+        EXPECT_EQ(rowsToJson(rows, json_schema),
+                std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 25}, "
+                            "{\"id\": 2, \"name\": \"Petya\", \"age\": null}]"),
+                "rowsToJson");
+
+        EXPECT_EQ(rowsToJson({}, json_schema), std::string("[]"), "empty array");
+
+        EXPECT_THROW(rowToJson(Row({Value::makeInt(1)}), json_schema),
+                    "rowToJson: row/schema size mismatch");
+
         return failures;
 
     } catch (const std::exception& e) {
