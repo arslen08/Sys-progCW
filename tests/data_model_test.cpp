@@ -4,6 +4,9 @@
 #include "row.hpp"
 #include "table.hpp"
 #include "value.hpp"
+#include "json_writer.hpp"
+#include "ast.hpp"
+#include "executor.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -25,13 +28,15 @@ static int failures = 0;
 
 #define EXPECT_EQ(actual, expected, label)                                     \
     do {                                                                       \
-        if ((actual) != (expected)) {                                          \
+        auto _actual = (actual);                                               \
+        auto _expected = (expected);                                           \
+        if (_actual != _expected) {                                            \
             std::cout << "FAIL: " << label                                     \
-                      << " — got " << (actual)                                 \
-                      << ", expected " << (expected) << "\n";                  \
+                      << " — got " << _actual                                  \
+                      << ", expected " << _expected << "\n";                   \
             ++failures;                                                        \
         } else {                                                               \
-            std::cout << "OK:   " << label << " = " << (actual) << "\n";       \
+            std::cout << "OK:   " << label << " = " << _actual << "\n";        \
         }                                                                      \
     } while (0)
 
@@ -148,6 +153,216 @@ int main() {
                   "currentDb unchanged after DROP non-current");
 
         std::cout << "\n=== Total failures: " << failures << " ===\n";
+
+        SECTION("JSON: valueToJson");
+        EXPECT_EQ(valueToJson(Value::makeNull()),       std::string("null"),    "null");
+        EXPECT_EQ(valueToJson(Value::makeInt(42)),      std::string("42"),      "int 42");
+        EXPECT_EQ(valueToJson(Value::makeInt(-7)),      std::string("-7"),      "int -7");
+        EXPECT_EQ(valueToJson(Value::makeString("hi")), std::string("\"hi\""),  "simple string");
+
+        // Экранирование
+        EXPECT_EQ(valueToJson(Value::makeString("a\"b")),
+                std::string("\"a\\\"b\""), "escape quote");
+        EXPECT_EQ(valueToJson(Value::makeString("a\\b")),
+                std::string("\"a\\\\b\""), "escape backslash");
+        EXPECT_EQ(valueToJson(Value::makeString("a\nb")),
+                std::string("\"a\\nb\""), "escape newline");
+
+        SECTION("JSON: rowToJson и rowsToJson");
+        std::vector<Column> json_schema;
+        json_schema.emplace_back("id",   DataType::Int,    true);
+        json_schema.emplace_back("name", DataType::String, true);
+        json_schema.emplace_back("age",  DataType::Int,    false);
+
+        Row r1({Value::makeInt(1), Value::makeString("Anya"), Value::makeInt(25)});
+        Row r2({Value::makeInt(2), Value::makeString("Petya"), Value::makeNull()});
+
+        EXPECT_EQ(rowToJson(r1, json_schema),
+                std::string("{\"id\": 1, \"name\": \"Anya\", \"age\": 25}"),
+                "rowToJson r1");
+        EXPECT_EQ(rowToJson(r2, json_schema),
+                std::string("{\"id\": 2, \"name\": \"Petya\", \"age\": null}"),
+                "rowToJson r2");
+
+        std::vector<Row> rows = {r1, r2};
+        EXPECT_EQ(rowsToJson(rows, json_schema),
+                std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 25}, "
+                            "{\"id\": 2, \"name\": \"Petya\", \"age\": null}]"),
+                "rowsToJson");
+
+        EXPECT_EQ(rowsToJson({}, json_schema), std::string("[]"), "empty array");
+
+        EXPECT_THROW(rowToJson(Row({Value::makeInt(1)}), json_schema),
+                    "rowToJson: row/schema size mismatch");
+                
+        SECTION("Executor: CREATE DATABASE / USE / DROP");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+
+            EXPECT_EQ(exec.execute(CreateDatabaseNode("shop")), std::string("OK"),
+                    "CREATE DATABASE shop");
+            EXPECT_EQ(dbms2.hasDatabase("shop"), true, "database exists after CREATE");
+
+            EXPECT_EQ(exec.execute(UseDatabaseNode("shop")), std::string("OK"),
+                    "USE shop");
+            EXPECT_EQ(dbms2.currentDatabaseName(), std::string("shop"), "current is shop");
+
+            EXPECT_EQ(exec.execute(DropDatabaseNode("shop")), std::string("OK"),
+                    "DROP DATABASE shop");
+            EXPECT_EQ(dbms2.hasDatabase("shop"), false, "database gone after DROP");
+        }
+
+        SECTION("Executor: CREATE TABLE / INSERT / SELECT *");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+
+            exec.execute(CreateDatabaseNode("test_db"));
+            exec.execute(UseDatabaseNode("test_db"));
+
+            // CREATE TABLE users (id int NOT_NULL, name string NOT_NULL, age int)
+            std::vector<Column> schema;
+            schema.emplace_back("id",   DataType::Int,    true);
+            schema.emplace_back("name", DataType::String, true);
+            schema.emplace_back("age",  DataType::Int,    false);
+
+            TableRef tr{std::nullopt, "users"};
+            exec.execute(CreateTableNode(tr, std::move(schema)));
+
+            // INSERT INTO users VALUE (1, "Anya", 25), (2, "Petya", 30)
+            std::vector<std::vector<Value>> rows = {
+                {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
+                {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
+            };
+            exec.execute(InsertNode(tr, /*colNames=*/{}, std::move(rows)));
+
+            // SELECT * FROM users
+            std::string json = exec.execute(SelectNode(tr));
+            std::cout << "SELECT result: " << json << "\n";
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 25}, "
+                                "{\"id\": 2, \"name\": \"Petya\", \"age\": 30}]"),
+                    "SELECT * returns expected JSON");
+        }
+
+        SECTION("Executor: INSERT с явными именами колонок и пропусками");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            exec.execute(CreateDatabaseNode("d"));
+            exec.execute(UseDatabaseNode("d"));
+
+            std::vector<Column> schema;
+            schema.emplace_back("id",   DataType::Int,    true);
+            schema.emplace_back("name", DataType::String, false);  // nullable
+            schema.emplace_back("age",  DataType::Int,    false);  // nullable
+
+            TableRef tr{std::nullopt, "t"};
+            exec.execute(CreateTableNode(tr, std::move(schema)));
+
+            // INSERT INTO t (id, age) VALUE (1, 25)  — name пропущен, должен стать NULL
+            exec.execute(InsertNode(tr,
+                                    {"id", "age"},
+                                    {{Value::makeInt(1), Value::makeInt(25)}}));
+
+            std::string json = exec.execute(SelectNode(tr));
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"name\": null, \"age\": 25}]"),
+                    "INSERT with omitted column → NULL");
+        }
+
+        SECTION("Executor: ошибки");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+
+            EXPECT_THROW(exec.execute(UseDatabaseNode("nope")),
+                        "USE on missing database");
+            EXPECT_THROW(exec.execute(SelectNode(TableRef{std::nullopt, "x"})),
+                        "SELECT without current database");
+        }
+
+        SECTION("Executor: SELECT с WHERE");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            exec.execute(CreateDatabaseNode("d"));
+            exec.execute(UseDatabaseNode("d"));
+
+            std::vector<Column> schema;
+            schema.emplace_back("id",   DataType::Int,    true);
+            schema.emplace_back("name", DataType::String, true);
+            schema.emplace_back("age",  DataType::Int,    false);
+
+            TableRef tr{std::nullopt, "users"};
+            exec.execute(CreateTableNode(tr, std::move(schema)));
+
+            exec.execute(InsertNode(tr, {}, {
+                {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
+                {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
+                {Value::makeInt(3), Value::makeString("Alex"),  Value::makeInt(40)},
+                {Value::makeInt(4), Value::makeString("Bob"),   Value::makeNull()},
+            }));
+
+            // WHERE age > 28
+            {
+                auto where = std::make_unique<CompareNode>(
+                    CompareOp::GT,
+                    std::make_unique<ColumnRefNode>("age"),
+                    std::make_unique<IntLiteralNode>(28));
+                std::string json = exec.execute(SelectNode(tr, std::move(where)));
+                std::cout << "  age > 28 → " << json << "\n";
+                // Ожидаем Petya и Alex. Bob с NULL не попадает.
+            }
+
+            // WHERE age BETWEEN 20 AND 35  (полуинтервал [20, 35))
+            {
+                auto where = std::make_unique<BetweenNode>(
+                    std::make_unique<ColumnRefNode>("age"),
+                    std::make_unique<IntLiteralNode>(20),
+                    std::make_unique<IntLiteralNode>(35));
+                std::string json = exec.execute(SelectNode(tr, std::move(where)));
+                std::cout << "  age BETWEEN 20 AND 35 → " << json << "\n";
+                // Ожидаем Anya (25) и Petya (30). Alex (40) и Bob (NULL) — нет.
+            }
+
+            // WHERE name LIKE "A.*"
+            {
+                auto where = std::make_unique<LikeNode>(
+                    std::make_unique<ColumnRefNode>("name"), "A.*");
+                std::string json = exec.execute(SelectNode(tr, std::move(where)));
+                std::cout << "  name LIKE \"A.*\" → " << json << "\n";
+                // Ожидаем Anya и Alex.
+            }
+
+            // WHERE age > 28 AND name LIKE "A.*"
+            {
+                auto left = std::make_unique<CompareNode>(
+                    CompareOp::GT,
+                    std::make_unique<ColumnRefNode>("age"),
+                    std::make_unique<IntLiteralNode>(28));
+                auto right = std::make_unique<LikeNode>(
+                    std::make_unique<ColumnRefNode>("name"), "A.*");
+                auto where = std::make_unique<LogicalNode>(
+                    LogicOp::AND, std::move(left), std::move(right));
+                std::string json = exec.execute(SelectNode(tr, std::move(where)));
+                std::cout << "  age > 28 AND name LIKE \"A.*\" → " << json << "\n";
+                // Ожидаем только Alex (age=40, name=Alex).
+            }
+
+            // WHERE age == NULL (всегда даёт пустой результат)
+            {
+                auto where = std::make_unique<CompareNode>(
+                    CompareOp::EQ,
+                    std::make_unique<ColumnRefNode>("age"),
+                    std::make_unique<NullLiteralNode>());
+                std::string json = exec.execute(SelectNode(tr, std::move(where)));
+                std::cout << "  age == NULL → " << json << "\n";
+                EXPECT_EQ(json, std::string("[]"),
+                        "WHERE age == NULL returns empty (SQL semantics)");
+            }
+        }
         return failures;
 
     } catch (const std::exception& e) {
