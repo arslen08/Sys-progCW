@@ -1,4 +1,4 @@
-#include "../include/value.hpp"
+#include "value.hpp"
 
 #include <stdexcept>
 #include <string>
