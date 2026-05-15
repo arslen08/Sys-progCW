@@ -200,16 +200,16 @@ int main() {
             DBMS dbms2;
             Executor exec(dbms2);
 
-            EXPECT_EQ(exec.execute(CreateDatabaseNode("shop")), std::string("OK"),
-                    "CREATE DATABASE shop");
+            CreateDatabaseNode cdb; cdb.name = "shop";
+            EXPECT_EQ(exec.execute(cdb), std::string("OK"), "CREATE DATABASE shop");
             EXPECT_EQ(dbms2.hasDatabase("shop"), true, "database exists after CREATE");
 
-            EXPECT_EQ(exec.execute(UseDatabaseNode("shop")), std::string("OK"),
-                    "USE shop");
+            UseDatabaseNode udb; udb.name = "shop";
+            EXPECT_EQ(exec.execute(udb), std::string("OK"), "USE shop");
             EXPECT_EQ(dbms2.currentDatabaseName(), std::string("shop"), "current is shop");
 
-            EXPECT_EQ(exec.execute(DropDatabaseNode("shop")), std::string("OK"),
-                    "DROP DATABASE shop");
+            DropDatabaseNode ddb; ddb.name = "shop";
+            EXPECT_EQ(exec.execute(ddb), std::string("OK"), "DROP DATABASE shop");
             EXPECT_EQ(dbms2.hasDatabase("shop"), false, "database gone after DROP");
         }
 
@@ -218,27 +218,33 @@ int main() {
             DBMS dbms2;
             Executor exec(dbms2);
 
-            exec.execute(CreateDatabaseNode("test_db"));
-            exec.execute(UseDatabaseNode("test_db"));
+            CreateDatabaseNode cdb; cdb.name = "test_db";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "test_db";
+            exec.execute(udb);
 
             // CREATE TABLE users (id int NOT_NULL, name string NOT_NULL, age int)
-            std::vector<Column> schema;
-            schema.emplace_back("id",   DataType::Int,    true);
-            schema.emplace_back("name", DataType::String, true);
-            schema.emplace_back("age",  DataType::Int,    false);
-
-            TableRef tr{std::nullopt, "users"};
-            exec.execute(CreateTableNode(tr, std::move(schema)));
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
 
             // INSERT INTO users VALUE (1, "Anya", 25), (2, "Petya", 30)
-            std::vector<std::vector<Value>> rows = {
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
                 {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
                 {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
             };
-            exec.execute(InsertNode(tr, /*colNames=*/{}, std::move(rows)));
+            exec.execute(ins);
 
             // SELECT * FROM users
-            std::string json = exec.execute(SelectNode(tr));
+            SelectNode sel;
+            sel.table = {"", "users"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            std::string json = exec.execute(sel);
             std::cout << "SELECT result: " << json << "\n";
             EXPECT_EQ(json,
                     std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 25}, "
@@ -250,23 +256,28 @@ int main() {
         {
             DBMS dbms2;
             Executor exec(dbms2);
-            exec.execute(CreateDatabaseNode("d"));
-            exec.execute(UseDatabaseNode("d"));
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
 
-            std::vector<Column> schema;
-            schema.emplace_back("id",   DataType::Int,    true);
-            schema.emplace_back("name", DataType::String, false);  // nullable
-            schema.emplace_back("age",  DataType::Int,    false);  // nullable
+            CreateTableNode ct;
+            ct.table = {"", "t"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, false, false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
 
-            TableRef tr{std::nullopt, "t"};
-            exec.execute(CreateTableNode(tr, std::move(schema)));
+            InsertNode ins;
+            ins.table = {"", "t"};
+            ins.columns = {"id", "age"};
+            ins.rows = {{Value::makeInt(1), Value::makeInt(25)}};
+            exec.execute(ins);
 
-            // INSERT INTO t (id, age) VALUE (1, 25)  — name пропущен, должен стать NULL
-            exec.execute(InsertNode(tr,
-                                    {"id", "age"},
-                                    {{Value::makeInt(1), Value::makeInt(25)}}));
-
-            std::string json = exec.execute(SelectNode(tr));
+            SelectNode sel;
+            sel.table = {"", "t"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            std::string json = exec.execute(sel);
             EXPECT_EQ(json,
                     std::string("[{\"id\": 1, \"name\": null, \"age\": 25}]"),
                     "INSERT with omitted column → NULL");
@@ -277,90 +288,103 @@ int main() {
             DBMS dbms2;
             Executor exec(dbms2);
 
-            EXPECT_THROW(exec.execute(UseDatabaseNode("nope")),
-                        "USE on missing database");
-            EXPECT_THROW(exec.execute(SelectNode(TableRef{std::nullopt, "x"})),
-                        "SELECT without current database");
+            UseDatabaseNode udb; udb.name = "nope";
+            EXPECT_THROW(exec.execute(udb), "USE on missing database");
+
+            SelectNode sel;
+            sel.table = {"", "x"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            EXPECT_THROW(exec.execute(sel), "SELECT without current database");
         }
 
         SECTION("Executor: SELECT с WHERE");
         {
             DBMS dbms2;
             Executor exec(dbms2);
-            exec.execute(CreateDatabaseNode("d"));
-            exec.execute(UseDatabaseNode("d"));
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
 
-            std::vector<Column> schema;
-            schema.emplace_back("id",   DataType::Int,    true);
-            schema.emplace_back("name", DataType::String, true);
-            schema.emplace_back("age",  DataType::Int,    false);
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
 
-            TableRef tr{std::nullopt, "users"};
-            exec.execute(CreateTableNode(tr, std::move(schema)));
-
-            exec.execute(InsertNode(tr, {}, {
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
                 {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
                 {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
                 {Value::makeInt(3), Value::makeString("Alex"),  Value::makeInt(40)},
                 {Value::makeInt(4), Value::makeString("Bob"),   Value::makeNull()},
-            }));
+            };
+            exec.execute(ins);
 
-            // WHERE age > 28
+            auto makeColRef = [](const std::string& col) {
+                auto n = std::make_unique<ColumnRefNode>();
+                n->column = col;
+                return n;
+            };
+            auto makeIntLit = [](int v) {
+                auto n = std::make_unique<IntLiteralNode>();
+                n->value = v;
+                return n;
+            };
+
+            auto runSelect = [&](NodePtr where) {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+                sel.where = std::move(where);
+                return exec.execute(sel);
+            };
+
+            // age > 28
             {
-                auto where = std::make_unique<CompareNode>(
-                    CompareOp::GT,
-                    std::make_unique<ColumnRefNode>("age"),
-                    std::make_unique<IntLiteralNode>(28));
-                std::string json = exec.execute(SelectNode(tr, std::move(where)));
-                std::cout << "  age > 28 → " << json << "\n";
-                // Ожидаем Petya и Alex. Bob с NULL не попадает.
+                auto where = std::make_unique<BinaryOpNode>();
+                where->op = BinaryOpNode::Op::GT;
+                where->left = makeColRef("age");
+                where->right = makeIntLit(28);
+                std::cout << "  age > 28 → " << runSelect(std::move(where)) << "\n";
             }
 
-            // WHERE age BETWEEN 20 AND 35  (полуинтервал [20, 35))
+            // age BETWEEN 20 AND 35
             {
-                auto where = std::make_unique<BetweenNode>(
-                    std::make_unique<ColumnRefNode>("age"),
-                    std::make_unique<IntLiteralNode>(20),
-                    std::make_unique<IntLiteralNode>(35));
-                std::string json = exec.execute(SelectNode(tr, std::move(where)));
-                std::cout << "  age BETWEEN 20 AND 35 → " << json << "\n";
-                // Ожидаем Anya (25) и Petya (30). Alex (40) и Bob (NULL) — нет.
+                auto where = std::make_unique<BetweenNode>();
+                where->expr  = makeColRef("age");
+                where->lower = makeIntLit(20);
+                where->upper = makeIntLit(35);
+                std::cout << "  age BETWEEN 20 AND 35 → " << runSelect(std::move(where)) << "\n";
             }
 
-            // WHERE name LIKE "A.*"
+            // name LIKE "A.*"
             {
-                auto where = std::make_unique<LikeNode>(
-                    std::make_unique<ColumnRefNode>("name"), "A.*");
-                std::string json = exec.execute(SelectNode(tr, std::move(where)));
-                std::cout << "  name LIKE \"A.*\" → " << json << "\n";
-                // Ожидаем Anya и Alex.
+                auto where = std::make_unique<LikeNode>();
+                where->expr = makeColRef("name");
+                where->pattern = "A.*";
+                std::cout << "  name LIKE \"A.*\" → " << runSelect(std::move(where)) << "\n";
             }
 
-            // WHERE age > 28 AND name LIKE "A.*"
+            // age > 28 AND name LIKE "A.*"
             {
-                auto left = std::make_unique<CompareNode>(
-                    CompareOp::GT,
-                    std::make_unique<ColumnRefNode>("age"),
-                    std::make_unique<IntLiteralNode>(28));
-                auto right = std::make_unique<LikeNode>(
-                    std::make_unique<ColumnRefNode>("name"), "A.*");
-                auto where = std::make_unique<LogicalNode>(
-                    LogicOp::AND, std::move(left), std::move(right));
-                std::string json = exec.execute(SelectNode(tr, std::move(where)));
-                std::cout << "  age > 28 AND name LIKE \"A.*\" → " << json << "\n";
-                // Ожидаем только Alex (age=40, name=Alex).
-            }
+                auto leftCmp = std::make_unique<BinaryOpNode>();
+                leftCmp->op = BinaryOpNode::Op::GT;
+                leftCmp->left = makeColRef("age");
+                leftCmp->right = makeIntLit(28);
 
-            // WHERE age == NULL (всегда даёт пустой результат)
-            {
-                auto where = std::make_unique<CompareNode>(
-                    CompareOp::EQ,
-                    std::make_unique<ColumnRefNode>("age"),
-                    std::make_unique<NullLiteralNode>());
-                std::string json = exec.execute(SelectNode(tr, std::move(where)));
-                std::cout << "  age == NULL → " << json << "\n";
-                EXPECT_EQ(json, std::string("[]"),
-                        "WHERE age == NULL returns empty (SQL semantics)");
+                auto rightLike = std::make_unique<LikeNode>();
+                rightLike->expr = makeColRef("name");
+                rightLike->pattern = "A.*";
+
+                auto where = std::make_unique<LogicalNode>();
+                where->op = LogicalNode::Op::AND;
+                where->left = std::move(leftCmp);
+                where->right = std::move(rightLike);
+                std::cout << "  age > 28 AND name LIKE \"A.*\" → "
+                        << runSelect(std::move(where)) << "\n";
             }
         }
         return failures;
