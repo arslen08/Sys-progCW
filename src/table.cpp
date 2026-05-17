@@ -56,3 +56,24 @@ void Table::validateRow(const Row& row) const {
         //       уникальность через индекс.
     }
 }
+
+void Table::deleteRows(const std::vector<std::size_t>& rowIndices) {
+    // Удаляем с конца, чтобы индексы более ранних строк не сдвигались.
+    for (auto it = rowIndices.rbegin(); it != rowIndices.rend(); ++it) {
+        if (*it >= rows_.size()) {
+            throw std::runtime_error(
+                "Table::deleteRows: row index out of range");
+        }
+        rows_.erase(rows_.begin() + *it);
+    }
+}
+
+void Table::replaceRow(std::size_t rowIdx, Row newRow) {
+    if (rowIdx >= rows_.size()) {
+        throw std::runtime_error(
+            "Table::replaceRow: row index out of range");
+    }
+    validateRow(newRow);
+    rows_[rowIdx] = std::move(newRow);
+}
+
