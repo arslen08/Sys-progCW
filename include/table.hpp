@@ -19,6 +19,8 @@ public:
     std::optional<std::size_t> columnIndex(const std::string& colName) const;
 
     void insertRow(Row row);
+    void deleteRows(const std::vector<std::size_t>& rowIndices);
+    void replaceRow(std::size_t rowIdx, Row newRow);
 
 private:
     void validateRow(const Row& row) const;

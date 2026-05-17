@@ -30,6 +30,12 @@ std::string Executor::execute(const ASTNode& node) {
     if (auto* n = dynamic_cast<const SelectNode*>(&node)) {
         return handleSelect(*n);
     }
+    if (auto* n = dynamic_cast<const DeleteNode*>(&node)) {
+    return handleDelete(*n);
+    }
+    if (auto* n = dynamic_cast<const UpdateNode*>(&node)) {
+    return handleUpdate(*n);
+    }
     throw std::runtime_error(
         std::string("Executor: неизвестный тип AST-узла: ") + typeid(node).name());
 }
@@ -130,23 +136,62 @@ std::string Executor::handleInsert(const InsertNode& node) {
 
 std::string Executor::handleSelect(const SelectNode& node) {
     Table& table = resolveTable(node.table);
+    const auto& fullSchema = table.columns();
 
-    // Пока поддерживаем только SELECT * — конкретные колонки позже.
-    if (node.columns.size() != 1 || !node.columns[0].isStar) {
-        throw std::runtime_error("SELECT: пока поддерживается только SELECT *");
-    }
-
-    if (!node.where) {
-        return rowsToJson(table.rows(), table.columns());
-    }
-
-    std::vector<Row> filtered;
-    for (const Row& row : table.rows()) {
-        if (evalWhere(*node.where, row, table.columns())) {
-            filtered.push_back(row);
+    // Случай SELECT * — отдаём всё как есть.
+    if (node.columns.size() == 1 && node.columns[0].isStar) {
+        if (!node.where) {
+            return rowsToJson(table.rows(), fullSchema);
         }
+        std::vector<Row> filtered;
+        for (const Row& row : table.rows()) {
+            if (evalWhere(*node.where, row, fullSchema)) {
+                filtered.push_back(row);
+            }
+        }
+        return rowsToJson(filtered, fullSchema);
     }
-    return rowsToJson(filtered, table.columns());
+
+    // SELECT с конкретными колонками. Заранее проверяем имена и
+    // строим маппинг "позиция в выводе → позиция в исходной схеме".
+    std::vector<std::size_t> mapping;
+    mapping.reserve(node.columns.size());
+    std::vector<Column> outSchema;
+    outSchema.reserve(node.columns.size());
+
+    for (const SelectColumnNode& sel : node.columns) {
+        if (sel.isStar) {
+            throw std::runtime_error(
+                "SELECT: смешивать * и конкретные колонки нельзя");
+        }
+        auto idx = table.columnIndex(sel.name);
+        if (!idx) {
+            throw std::runtime_error(
+                "SELECT: нет колонки \"" + sel.name +
+                "\" в таблице \"" + table.name() + "\"");
+        }
+        mapping.push_back(*idx);
+
+        // Если есть алиас — в выходной схеме колонка получает имя алиаса.
+        const std::string& outName = sel.alias.has_value() ? *sel.alias : sel.name;
+        outSchema.push_back(Column(outName, fullSchema[*idx].type()));
+    }
+
+    // Проходим строки: либо все, либо фильтрованные WHERE.
+    std::vector<Row> outRows;
+    for (const Row& row : table.rows()) {
+        if (node.where && !evalWhere(*node.where, row, fullSchema)) {
+            continue;
+        }
+        std::vector<Value> outValues;
+        outValues.reserve(mapping.size());
+        for (std::size_t i : mapping) {
+            outValues.push_back(row.at(i));
+        }
+        outRows.emplace_back(std::move(outValues));
+    }
+
+    return rowsToJson(outRows, outSchema);
 }
 
 // Вычисляет значение листа выражения (литерал или колонка из строки).
@@ -232,4 +277,57 @@ bool Executor::evalWhere(const ASTNode& condition,
     }
 
     throw std::runtime_error("WHERE: неподдерживаемый узел условия");
+}
+
+std::string Executor::handleDelete(const DeleteNode& node) {
+    Table& table = resolveTable(node.table);
+
+    // Собираем индексы строк, попадающих под WHERE.
+    // Если WHERE нет — удаляем всё.
+    std::vector<std::size_t> toDelete;
+    for (std::size_t i = 0; i < table.rows().size(); ++i) {
+        if (!node.where || evalWhere(*node.where, table.rows()[i], table.columns())) {
+            toDelete.push_back(i);
+        }
+    }
+
+    table.deleteRows(toDelete);
+    return "OK";
+}
+
+std::string Executor::handleUpdate(const UpdateNode& node) {
+    Table& table = resolveTable(node.table);
+    const auto& schema = table.columns();
+
+    // Заранее находим индексы колонок, которые будем менять.
+    // Если колонки нет — ошибка до начала прохода по строкам.
+    std::vector<std::size_t> assignIdx;
+    assignIdx.reserve(node.assignments.size());
+    for (const auto& assign : node.assignments) {
+        auto idx = table.columnIndex(assign.first);
+        if (!idx) {
+            throw std::runtime_error(
+                "UPDATE: нет колонки \"" + assign.first +
+                "\" в таблице \"" + table.name() + "\"");
+        }
+        assignIdx.push_back(*idx);
+    }
+
+    // Проходим строки и меняем те, что попали под WHERE.
+    for (std::size_t i = 0; i < table.rows().size(); ++i) {
+        const Row& current = table.rows()[i];
+        if (node.where && !evalWhere(*node.where, current, schema)) {
+            continue;
+        }
+
+        // Готовим новую строку — копия текущей с переписанными значениями.
+        Row newRow = current;
+        for (std::size_t k = 0; k < node.assignments.size(); ++k) {
+            Value newValue = evalExpression(*node.assignments[k].second, current, schema);
+            newRow.at(assignIdx[k]) = std::move(newValue);
+        }
+
+        table.replaceRow(i, std::move(newRow));
+    }
+    return "OK";
 }

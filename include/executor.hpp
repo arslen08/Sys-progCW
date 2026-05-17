@@ -39,4 +39,7 @@ private:
                    const std::vector<Column>& schema);
 
     DBMS& dbms_;
+
+    std::string handleDelete(const DeleteNode& node);
+    std::string handleUpdate(const UpdateNode& node);
 };

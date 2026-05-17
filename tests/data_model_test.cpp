@@ -387,6 +387,238 @@ int main() {
                         << runSelect(std::move(where)) << "\n";
             }
         }
+
+        SECTION("Executor: DELETE");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
+
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
+
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
+                {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
+                {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
+                {Value::makeInt(3), Value::makeString("Alex"),  Value::makeInt(40)},
+            };
+            exec.execute(ins);
+
+            // DELETE FROM users WHERE age > 28 — должны остаться только Anya.
+            DeleteNode del;
+            del.table = {"", "users"};
+            auto colRef = std::make_unique<ColumnRefNode>();
+            colRef->column = "age";
+            auto lit = std::make_unique<IntLiteralNode>();
+            lit->value = 28;
+            auto where = std::make_unique<BinaryOpNode>();
+            where->op = BinaryOpNode::Op::GT;
+            where->left = std::move(colRef);
+            where->right = std::move(lit);
+            del.where = std::move(where);
+            EXPECT_EQ(exec.execute(del), std::string("OK"), "DELETE age > 28");
+
+            // Проверим что осталась только Anya.
+            SelectNode sel;
+            sel.table = {"", "users"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            std::string json = exec.execute(sel);
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 25}]"),
+                    "after DELETE only Anya remains");
+
+            // DELETE FROM users (без WHERE) — таблица должна стать пустой.
+            DeleteNode delAll;
+            delAll.table = {"", "users"};
+            delAll.where = nullptr;
+            EXPECT_EQ(exec.execute(delAll), std::string("OK"), "DELETE all");
+
+            SelectNode selEmpty;
+            selEmpty.table = {"", "users"};
+            selEmpty.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            EXPECT_EQ(exec.execute(selEmpty), std::string("[]"), "table empty after DELETE all");
+        }
+
+        SECTION("Executor: UPDATE");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
+
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
+
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
+                {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
+                {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
+                {Value::makeInt(3), Value::makeString("Alex"),  Value::makeInt(40)},
+            };
+            exec.execute(ins);
+
+            // UPDATE users SET age = 99 WHERE name LIKE "A.*"
+            // Должны измениться Anya и Alex, Petya остаётся как есть.
+            {
+                UpdateNode upd;
+                upd.table = {"", "users"};
+
+                auto valNode = std::make_unique<IntLiteralNode>();
+                valNode->value = 99;
+                upd.assignments.emplace_back("age", std::move(valNode));
+
+                auto colRef = std::make_unique<ColumnRefNode>();
+                colRef->column = "name";
+                auto like = std::make_unique<LikeNode>();
+                like->expr = std::move(colRef);
+                like->pattern = "A.*";
+                upd.where = std::move(like);
+
+                EXPECT_EQ(exec.execute(upd), std::string("OK"), "UPDATE age=99 WHERE name LIKE A.*");
+            }
+
+            SelectNode sel;
+            sel.table = {"", "users"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            std::string json = exec.execute(sel);
+            std::cout << "After UPDATE: " << json << "\n";
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"name\": \"Anya\", \"age\": 99}, "
+                                "{\"id\": 2, \"name\": \"Petya\", \"age\": 30}, "
+                                "{\"id\": 3, \"name\": \"Alex\", \"age\": 99}]"),
+                    "Anya and Alex updated, Petya untouched");
+
+            // UPDATE без WHERE — меняем всех.
+            {
+                UpdateNode upd;
+                upd.table = {"", "users"};
+
+                auto valNode = std::make_unique<StringLiteralNode>();
+                valNode->value = "Unknown";
+                upd.assignments.emplace_back("name", std::move(valNode));
+
+                upd.where = nullptr;
+                EXPECT_EQ(exec.execute(upd), std::string("OK"), "UPDATE name=Unknown без WHERE");
+            }
+
+            json = exec.execute(sel);
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"name\": \"Unknown\", \"age\": 99}, "
+                                "{\"id\": 2, \"name\": \"Unknown\", \"age\": 30}, "
+                                "{\"id\": 3, \"name\": \"Unknown\", \"age\": 99}]"),
+                    "UPDATE without WHERE affects all rows");
+
+            // UPDATE с несуществующей колонкой — должна быть ошибка.
+            {
+                UpdateNode upd;
+                upd.table = {"", "users"};
+                auto valNode = std::make_unique<IntLiteralNode>();
+                valNode->value = 0;
+                upd.assignments.emplace_back("nope", std::move(valNode));
+                upd.where = nullptr;
+                EXPECT_THROW(exec.execute(upd), "UPDATE: nonexistent column");
+            }
+        }
+
+        SECTION("Executor: SELECT с конкретными колонками + алиасы");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
+
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  false, std::nullopt});
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            ct.columns.push_back({"age",  ColType::INT,    false, false, std::nullopt});
+            exec.execute(ct);
+
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
+                {Value::makeInt(1), Value::makeString("Anya"),  Value::makeInt(25)},
+                {Value::makeInt(2), Value::makeString("Petya"), Value::makeInt(30)},
+            };
+            exec.execute(ins);
+
+            // SELECT id, name FROM users
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({false, "id",   std::nullopt, SelectColumnNode::Aggregate::NONE});
+                sel.columns.push_back({false, "name", std::nullopt, SelectColumnNode::Aggregate::NONE});
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"id\": 1, \"name\": \"Anya\"}, "
+                                    "{\"id\": 2, \"name\": \"Petya\"}]"),
+                        "SELECT id, name FROM users");
+            }
+
+            // SELECT name AS person, age AS years FROM users
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({false, "name", std::optional<std::string>("person"),
+                                    SelectColumnNode::Aggregate::NONE});
+                sel.columns.push_back({false, "age",  std::optional<std::string>("years"),
+                                    SelectColumnNode::Aggregate::NONE});
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"person\": \"Anya\", \"years\": 25}, "
+                                    "{\"person\": \"Petya\", \"years\": 30}]"),
+                        "SELECT с алиасами");
+            }
+
+            // SELECT name FROM users WHERE age > 26
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({false, "name", std::nullopt, SelectColumnNode::Aggregate::NONE});
+
+                auto colRef = std::make_unique<ColumnRefNode>();
+                colRef->column = "age";
+                auto lit = std::make_unique<IntLiteralNode>();
+                lit->value = 26;
+                auto where = std::make_unique<BinaryOpNode>();
+                where->op = BinaryOpNode::Op::GT;
+                where->left = std::move(colRef);
+                where->right = std::move(lit);
+                sel.where = std::move(where);
+
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"name\": \"Petya\"}]"),
+                        "SELECT name WHERE age > 26");
+            }
+
+            // SELECT nope FROM users — ошибка.
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({false, "nope", std::nullopt, SelectColumnNode::Aggregate::NONE});
+                EXPECT_THROW(exec.execute(sel), "SELECT: nonexistent column");
+            }
+        }
+
         return failures;
 
     } catch (const std::exception& e) {
