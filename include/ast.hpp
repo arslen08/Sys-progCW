@@ -1,11 +1,9 @@
 #pragma once
-
-#include "value.hpp"
-
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
+#include <optional>
+#include "value.hpp"
 
 struct ASTNode {
     virtual ~ASTNode() = default;
@@ -56,8 +54,8 @@ enum class ColType { INT, STRING };
 struct ColumnDefNode {
     std::string name;
     ColType type;
-    bool notNull = false;
-    bool indexed = false;
+    bool notNull      = false;
+    bool indexed      = false;
     std::optional<std::string> defaultValue;
 };
 
@@ -65,6 +63,7 @@ struct SelectColumnNode {
     bool isStar = false;
     std::string name;
     std::optional<std::string> alias;
+
     enum class Aggregate { NONE, SUM, COUNT, AVG };
     Aggregate aggregate = Aggregate::NONE;
 };
