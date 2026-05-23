@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 class DBMS {
 public:
@@ -16,6 +17,8 @@ public:
     const std::string&  currentDatabaseName() const { return currentDb_; }
     Database&           currentDatabase();
     bool                hasCurrentDatabase() const { return !currentDb_.empty(); }
+
+    std::vector<std::string> databaseNames() const;
 
 private:
     std::unordered_map<std::string, std::unique_ptr<Database>> databases_;
