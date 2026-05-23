@@ -43,6 +43,8 @@ public:
     std::vector<RowId> range(const Key& from, const Key& to) const;
     bool remove(const Key& key);
 
+    std::vector<std::pair<Key, RowId>> entries() const;
+
     std::size_t size() const { return size_; }
     bool        empty() const { return size_ == 0; }
 
@@ -103,6 +105,23 @@ BStarTree<Key>::range(const Key& from, const Key& to) const {
             if (leaf->keys[i] < from) continue;
             if (!(leaf->keys[i] < to)) return result;
             result.push_back(leaf->values[i]);
+        }
+        leaf = leaf->next_leaf;
+    }
+    return result;
+}
+
+template <typename Key>
+std::vector<std::pair<Key, typename BStarTree<Key>::RowId>>
+BStarTree<Key>::entries() const {
+    std::vector<std::pair<Key, RowId>> result;
+    const Node* leaf = root_.get();
+    while (!leaf->is_leaf) {
+        leaf = leaf->children[0].get();
+    }
+    while (leaf) {
+        for (int i = 0; i < leaf->size(); ++i) {
+            result.emplace_back(leaf->keys[i], leaf->values[i]);
         }
         leaf = leaf->next_leaf;
     }
