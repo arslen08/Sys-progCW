@@ -1,0 +1,21 @@
+# Сборка
+build/
+out/
+cmake-build-*/
+
+# IDE
+.vscode/
+.idea/
+*.user
+*.swp
+*~
+
+# Артефакты
+*.o
+*.obj
+*.exe
+*.out
+
+# Логи
+*.log
+*.tmp

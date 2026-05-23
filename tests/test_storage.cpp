@@ -57,7 +57,7 @@ void test_roundtrip_basic() {
         CHECK(t.rows()[0].at(1).asString() == "alice");
         CHECK(t.rows()[1].at(2).isNull());
 
-        IIndex* idx = t.getIndex("id");
+        const IIndex* idx = t.getIndex("id");
         CHECK(idx != nullptr);
         CHECK(idx->findEqual(Value::makeInt(2)).value() == 1);
         CHECK(idx->findEqual(Value::makeInt(99)).has_value() == false);

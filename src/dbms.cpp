@@ -1,50 +1,66 @@
 #include "dbms.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 Database& DBMS::createDatabase(const std::string& name) {
-    if (databases_.count(name)) {
-        throw std::invalid_argument("DBMS::createDatabase: database already exists: " + name);
+    if (databases_.count(name) != 0) {
+        throw std::runtime_error(
+            "DBMS::createDatabase: database \"" + name + "\" already exists");
     }
+
     auto db = std::make_unique<Database>(name);
     Database& ref = *db;
-    databases_[name] = std::move(db);
+    databases_.emplace(name, std::move(db));
     return ref;
 }
 
 void DBMS::dropDatabase(const std::string& name) {
     auto it = databases_.find(name);
     if (it == databases_.end()) {
-        throw std::invalid_argument("DBMS::dropDatabase: no such database: " + name);
+        throw std::runtime_error(
+            "DBMS::dropDatabase: no such database \"" + name + "\"");
     }
     databases_.erase(it);
-    if (currentDb_ == name) currentDb_.clear();
+
+    if (currentDb_ == name) {
+        currentDb_.clear();
+    }
 }
 
 Database& DBMS::getDatabase(const std::string& name) {
     auto it = databases_.find(name);
     if (it == databases_.end()) {
-        throw std::invalid_argument("DBMS::getDatabase: no such database: " + name);
+        throw std::runtime_error(
+            "DBMS::getDatabase: no such database \"" + name + "\"");
     }
     return *it->second;
 }
 
 bool DBMS::hasDatabase(const std::string& name) const {
-    return databases_.count(name) > 0;
+    return databases_.count(name) != 0;
 }
 
 void DBMS::useDatabase(const std::string& name) {
-    if (!hasDatabase(name)) {
-        throw std::invalid_argument("DBMS::useDatabase: no such database: " + name);
+    if (databases_.count(name) == 0) {
+        throw std::runtime_error(
+            "DBMS::useDatabase: no such database \"" + name + "\"");
     }
     currentDb_ = name;
 }
 
 Database& DBMS::currentDatabase() {
     if (currentDb_.empty()) {
-        throw std::runtime_error("DBMS::currentDatabase: no current database (use USE first)");
+        throw std::runtime_error(
+            "DBMS::currentDatabase: no current database (use USE first)");
     }
-    return getDatabase(currentDb_);
+    auto it = databases_.find(currentDb_);
+    if (it == databases_.end()) {
+        throw std::runtime_error(
+            "DBMS::currentDatabase: current database \"" + currentDb_ +
+            "\" no longer exists");
+    }
+    return *it->second;
 }
 
 std::vector<std::string> DBMS::databaseNames() const {

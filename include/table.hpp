@@ -3,6 +3,7 @@
 #include "column.hpp"
 #include "iindex.hpp"
 #include "row.hpp"
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -21,20 +22,23 @@ public:
     std::optional<std::size_t> columnIndex(const std::string& colName) const;
 
     void insertRow(Row row);
+    void deleteRows(const std::vector<std::size_t>& rowIndices);
+    void replaceRow(std::size_t rowIdx, Row newRow);
+
+    const IIndex* getIndex(const std::string& colName) const;
+    IIndex*       getIndex(const std::string& colName);
 
     const std::unordered_map<std::string, std::unique_ptr<IIndex>>& indexes() const {
         return indexes_;
     }
-    IIndex* getIndex(const std::string& colName) const;
 
     void rebuildIndexes();
 
 private:
     void validateRow(const Row& row) const;
-    void createIndexesForSchema();
 
-    std::string         name_;
-    std::vector<Column> columns_;
-    std::vector<Row>    rows_;
-    std::unordered_map<std::string, std::unique_ptr<IIndex>> indexes_;
+    std::string                                                name_;
+    std::vector<Column>                                        columns_;
+    std::vector<Row>                                           rows_;
+    std::unordered_map<std::string, std::unique_ptr<IIndex>>   indexes_;
 };
