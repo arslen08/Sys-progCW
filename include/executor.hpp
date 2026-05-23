@@ -4,6 +4,7 @@
 #include "dbms.hpp"
 
 #include <string>
+#include <optional>
 
 class Executor {
 public:
@@ -39,6 +40,13 @@ private:
                    const std::vector<Column>& schema);
 
     DBMS& dbms_;
+
+    // Пытается оптимизировать WHERE через индекс. Если получилось —
+    // возвращает список row_id подходящих строк. Если нет (условие не сводится
+    // к работе с индексом, или колонка не индексирована) — возвращает nullopt,
+    // тогда вызывающий код идёт в полный скан.
+    std::optional<std::vector<std::size_t>>
+    tryUseIndex(const ASTNode& condition, const Table& table);
 
     std::string handleDelete(const DeleteNode& node);
     std::string handleUpdate(const UpdateNode& node);
