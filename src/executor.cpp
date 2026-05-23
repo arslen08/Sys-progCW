@@ -1,5 +1,6 @@
 #include "executor.hpp"
 
+#include "iindex.hpp"
 #include "json_writer.hpp"
 
 #include <regex>
@@ -31,10 +32,10 @@ std::string Executor::execute(const ASTNode& node) {
         return handleSelect(*n);
     }
     if (auto* n = dynamic_cast<const DeleteNode*>(&node)) {
-    return handleDelete(*n);
+        return handleDelete(*n);
     }
     if (auto* n = dynamic_cast<const UpdateNode*>(&node)) {
-    return handleUpdate(*n);
+        return handleUpdate(*n);
     }
     throw std::runtime_error(
         std::string("Executor: неизвестный тип AST-узла: ") + typeid(node).name());
@@ -57,8 +58,25 @@ Table& Executor::resolveTable(const TableRefNode& ref) {
 // INDEXED автоматически делает колонку NOT_NULL внутри Column.
 Column Executor::makeColumn(const ColumnDefNode& def) {
     DataType type = (def.type == ColType::INT) ? DataType::Int : DataType::String;
-    return Column(def.name, type, def.notNull, def.indexed);
-    // defaultValue пока не используем — для доп. задания 10.
+
+    // Если есть DEFAULT — конвертируем строку из AST в Value нужного типа.
+    std::optional<Value> defVal;
+    if (def.defaultValue.has_value()) {
+        const std::string& s = *def.defaultValue;
+        if (type == DataType::Int) {
+            try {
+                defVal = Value::makeInt(std::stoi(s));
+            } catch (const std::exception&) {
+                throw std::runtime_error(
+                    "CREATE TABLE: DEFAULT для колонки \"" + def.name +
+                    "\" должно быть целым числом, получено: " + s);
+            }
+        } else {
+            defVal = Value::makeString(s);
+        }
+    }
+
+    return Column(def.name, type, def.notNull, def.indexed, std::move(defVal));
 }
 
 std::string Executor::handleCreateDatabase(const CreateDatabaseNode& node) {
@@ -124,74 +142,23 @@ std::string Executor::handleInsert(const InsertNode& node) {
         if (valuesRow.size() != node.columns.size()) {
             throw std::runtime_error("INSERT: число значений не совпадает с числом колонок");
         }
-        // Пропущенные колонки заполняем NULL.
-        std::vector<Value> full(schema.size(), Value::makeNull());
+        // Пропущенные колонки заполняем DEFAULT или NULL.
+        std::vector<Value> full;
+        full.reserve(schema.size());
+        for (const Column& col : schema) {
+            if (col.hasDefault()) {
+                full.push_back(col.defaultValue());
+            } else {
+                full.push_back(Value::makeNull());
+            }
+        }
+        // Переписываем явно указанные колонки.
         for (std::size_t i = 0; i < mapping.size(); ++i) {
             full[mapping[i]] = valuesRow[i];
         }
         table.insertRow(Row(std::move(full)));
     }
     return "OK";
-}
-
-std::string Executor::handleSelect(const SelectNode& node) {
-    Table& table = resolveTable(node.table);
-    const auto& fullSchema = table.columns();
-
-    // Случай SELECT * — отдаём всё как есть.
-    if (node.columns.size() == 1 && node.columns[0].isStar) {
-        if (!node.where) {
-            return rowsToJson(table.rows(), fullSchema);
-        }
-        std::vector<Row> filtered;
-        for (const Row& row : table.rows()) {
-            if (evalWhere(*node.where, row, fullSchema)) {
-                filtered.push_back(row);
-            }
-        }
-        return rowsToJson(filtered, fullSchema);
-    }
-
-    // SELECT с конкретными колонками. Заранее проверяем имена и
-    // строим маппинг "позиция в выводе → позиция в исходной схеме".
-    std::vector<std::size_t> mapping;
-    mapping.reserve(node.columns.size());
-    std::vector<Column> outSchema;
-    outSchema.reserve(node.columns.size());
-
-    for (const SelectColumnNode& sel : node.columns) {
-        if (sel.isStar) {
-            throw std::runtime_error(
-                "SELECT: смешивать * и конкретные колонки нельзя");
-        }
-        auto idx = table.columnIndex(sel.name);
-        if (!idx) {
-            throw std::runtime_error(
-                "SELECT: нет колонки \"" + sel.name +
-                "\" в таблице \"" + table.name() + "\"");
-        }
-        mapping.push_back(*idx);
-
-        // Если есть алиас — в выходной схеме колонка получает имя алиаса.
-        const std::string& outName = sel.alias.has_value() ? *sel.alias : sel.name;
-        outSchema.push_back(Column(outName, fullSchema[*idx].type()));
-    }
-
-    // Проходим строки: либо все, либо фильтрованные WHERE.
-    std::vector<Row> outRows;
-    for (const Row& row : table.rows()) {
-        if (node.where && !evalWhere(*node.where, row, fullSchema)) {
-            continue;
-        }
-        std::vector<Value> outValues;
-        outValues.reserve(mapping.size());
-        for (std::size_t i : mapping) {
-            outValues.push_back(row.at(i));
-        }
-        outRows.emplace_back(std::move(outValues));
-    }
-
-    return rowsToJson(outRows, outSchema);
 }
 
 // Вычисляет значение листа выражения (литерал или колонка из строки).
@@ -279,11 +246,147 @@ bool Executor::evalWhere(const ASTNode& condition,
     throw std::runtime_error("WHERE: неподдерживаемый узел условия");
 }
 
+// Пытается ускорить WHERE через индекс.
+std::optional<std::vector<std::size_t>>
+Executor::tryUseIndex(const ASTNode& condition, const Table& table) {
+    // Случай 1: col == const или const == col.
+    if (auto* n = dynamic_cast<const BinaryOpNode*>(&condition)) {
+        if (n->op != BinaryOpNode::Op::EQ) {
+            return std::nullopt;
+        }
+
+        const ColumnRefNode* colNode = nullptr;
+        const ASTNode*       litNode = nullptr;
+
+        if (auto* c = dynamic_cast<const ColumnRefNode*>(n->left.get())) {
+            colNode = c;
+            litNode = n->right.get();
+        } else if (auto* c = dynamic_cast<const ColumnRefNode*>(n->right.get())) {
+            colNode = c;
+            litNode = n->left.get();
+        }
+
+        if (!colNode) return std::nullopt;
+
+        const IIndex* idx = table.getIndex(colNode->column);
+        if (!idx) return std::nullopt;
+
+        Value key = Value::makeNull();
+        if (auto* l = dynamic_cast<const IntLiteralNode*>(litNode)) {
+            key = Value::makeInt(l->value);
+        } else if (auto* l = dynamic_cast<const StringLiteralNode*>(litNode)) {
+            key = Value::makeString(l->value);
+        } else {
+            return std::nullopt;
+        }
+
+        std::vector<std::size_t> result;
+        auto found = idx->findEqual(key);
+        if (found) {
+            result.push_back(*found);
+        }
+        return result;
+    }
+
+    // Случай 2: col BETWEEN low AND high, где low и high — литералы.
+    if (auto* n = dynamic_cast<const BetweenNode*>(&condition)) {
+        auto* colNode = dynamic_cast<const ColumnRefNode*>(n->expr.get());
+        if (!colNode) return std::nullopt;
+
+        const IIndex* idx = table.getIndex(colNode->column);
+        if (!idx) return std::nullopt;
+
+        auto litToValue = [](const ASTNode* node) -> std::optional<Value> {
+            if (auto* l = dynamic_cast<const IntLiteralNode*>(node))
+                return Value::makeInt(l->value);
+            if (auto* l = dynamic_cast<const StringLiteralNode*>(node))
+                return Value::makeString(l->value);
+            return std::nullopt;
+        };
+
+        auto lo = litToValue(n->lower.get());
+        auto hi = litToValue(n->upper.get());
+        if (!lo || !hi) return std::nullopt;
+
+        return idx->findRange(*lo, *hi);
+    }
+
+    return std::nullopt;
+}
+
+std::string Executor::handleSelect(const SelectNode& node) {
+    Table& table = resolveTable(node.table);
+    const auto& fullSchema = table.columns();
+
+    // Формирует JSON: SELECT * / конкретные колонки / алиасы.
+    auto buildJson = [&](const std::vector<Row>& rows) -> std::string {
+        if (node.columns.size() == 1 && node.columns[0].isStar) {
+            return rowsToJson(rows, fullSchema);
+        }
+
+        std::vector<std::size_t> mapping;
+        std::vector<Column>      outSchema;
+        mapping.reserve(node.columns.size());
+        outSchema.reserve(node.columns.size());
+
+        for (const SelectColumnNode& sel : node.columns) {
+            if (sel.isStar) {
+                throw std::runtime_error("SELECT: смешивать * и колонки нельзя");
+            }
+            auto idx = table.columnIndex(sel.name);
+            if (!idx) {
+                throw std::runtime_error(
+                    "SELECT: нет колонки \"" + sel.name +
+                    "\" в таблице \"" + table.name() + "\"");
+            }
+            mapping.push_back(*idx);
+            const std::string& outName = sel.alias.has_value() ? *sel.alias : sel.name;
+            outSchema.push_back(Column(outName, fullSchema[*idx].type()));
+        }
+
+        std::vector<Row> outRows;
+        outRows.reserve(rows.size());
+        for (const Row& row : rows) {
+            std::vector<Value> outValues;
+            outValues.reserve(mapping.size());
+            for (std::size_t i : mapping) {
+                outValues.push_back(row.at(i));
+            }
+            outRows.emplace_back(std::move(outValues));
+        }
+        return rowsToJson(outRows, outSchema);
+    };
+
+    // Нет WHERE — все строки.
+    if (!node.where) {
+        return buildJson(table.rows());
+    }
+
+    // Пробуем через индекс. Если не получилось — полный скан.
+    auto indexed = tryUseIndex(*node.where, table);
+    if (indexed) {
+        std::vector<Row> filtered;
+        filtered.reserve(indexed->size());
+        for (std::size_t row_id : *indexed) {
+            if (row_id < table.rows().size()) {
+                filtered.push_back(table.rows()[row_id]);
+            }
+        }
+        return buildJson(filtered);
+    }
+
+    std::vector<Row> filtered;
+    for (const Row& row : table.rows()) {
+        if (evalWhere(*node.where, row, fullSchema)) {
+            filtered.push_back(row);
+        }
+    }
+    return buildJson(filtered);
+}
+
 std::string Executor::handleDelete(const DeleteNode& node) {
     Table& table = resolveTable(node.table);
 
-    // Собираем индексы строк, попадающих под WHERE.
-    // Если WHERE нет — удаляем всё.
     std::vector<std::size_t> toDelete;
     for (std::size_t i = 0; i < table.rows().size(); ++i) {
         if (!node.where || evalWhere(*node.where, table.rows()[i], table.columns())) {
@@ -299,8 +402,6 @@ std::string Executor::handleUpdate(const UpdateNode& node) {
     Table& table = resolveTable(node.table);
     const auto& schema = table.columns();
 
-    // Заранее находим индексы колонок, которые будем менять.
-    // Если колонки нет — ошибка до начала прохода по строкам.
     std::vector<std::size_t> assignIdx;
     assignIdx.reserve(node.assignments.size());
     for (const auto& assign : node.assignments) {
@@ -313,14 +414,12 @@ std::string Executor::handleUpdate(const UpdateNode& node) {
         assignIdx.push_back(*idx);
     }
 
-    // Проходим строки и меняем те, что попали под WHERE.
     for (std::size_t i = 0; i < table.rows().size(); ++i) {
         const Row& current = table.rows()[i];
         if (node.where && !evalWhere(*node.where, current, schema)) {
             continue;
         }
 
-        // Готовим новую строку — копия текущей с переписанными значениями.
         Row newRow = current;
         for (std::size_t k = 0; k < node.assignments.size(); ++k) {
             Value newValue = evalExpression(*node.assignments[k].second, current, schema);

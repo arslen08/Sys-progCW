@@ -619,6 +619,222 @@ int main() {
             }
         }
 
+        SECTION("Indexes: автоматическое создание для INDEXED-колонки");
+        {
+            std::vector<Column> schema;
+            schema.emplace_back("id",   DataType::Int,    /*notNull=*/true, /*indexed=*/true);
+            schema.emplace_back("name", DataType::String, /*notNull=*/true);
+
+            Table products("products", std::move(schema));
+
+            // Просто проверяем что вставка/удаление не падают и индекс реально есть.
+            products.insertRow(Row({Value::makeInt(1), Value::makeString("apple")}));
+            products.insertRow(Row({Value::makeInt(2), Value::makeString("banana")}));
+            EXPECT_EQ(products.rows().size(), std::size_t(2), "2 rows inserted");
+
+            // Дубль по INDEXED — должно бросить.
+            EXPECT_THROW(
+                products.insertRow(Row({Value::makeInt(1), Value::makeString("cherry")})),
+                "INSERT duplicate INDEXED key");
+
+            // После неудачной вставки таблица не испортилась.
+            EXPECT_EQ(products.rows().size(), std::size_t(2), "rows unchanged after duplicate");
+
+            // Индекс есть и работает: getIndex возвращает не-nullptr.
+            EXPECT_EQ(products.getIndex("id") != nullptr, true, "getIndex(id) is not null");
+            EXPECT_EQ(products.getIndex("name") == nullptr, true, "getIndex(name) is null (not indexed)");
+        }
+
+        SECTION("Indexes: DELETE и REPLACE поддерживают индекс");
+        {
+            std::vector<Column> schema;
+            schema.emplace_back("id",   DataType::Int,    /*notNull=*/true, /*indexed=*/true);
+            schema.emplace_back("name", DataType::String, /*notNull=*/true);
+
+            Table t("t", std::move(schema));
+            t.insertRow(Row({Value::makeInt(1), Value::makeString("a")}));
+            t.insertRow(Row({Value::makeInt(2), Value::makeString("b")}));
+            t.insertRow(Row({Value::makeInt(3), Value::makeString("c")}));
+
+            // Удалили строку с id=2. Теперь id=2 должен быть свободен.
+            t.deleteRows({1});  // строка с id=2 на позиции 1
+            EXPECT_EQ(t.rows().size(), std::size_t(2), "2 rows after delete");
+
+            // После удаления id=2 — можно снова вставить запись с id=2.
+            t.insertRow(Row({Value::makeInt(2), Value::makeString("new")}));
+            EXPECT_EQ(t.rows().size(), std::size_t(3), "3 rows after re-insert");
+
+            // replaceRow: поменяли id у первой строки.
+            t.replaceRow(0, Row({Value::makeInt(99), Value::makeString("a")}));
+            // Теперь id=1 свободен, можно вставить.
+            t.insertRow(Row({Value::makeInt(1), Value::makeString("brand new")}));
+            EXPECT_EQ(t.rows().size(), std::size_t(4), "4 rows after replace+insert");
+
+            // А вот id=99 теперь занят — дубль.
+            EXPECT_THROW(
+                t.insertRow(Row({Value::makeInt(99), Value::makeString("x")})),
+                "INSERT id=99 (taken after replace)");
+        }
+
+        SECTION("Executor: WHERE использует индекс");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
+
+            // Таблица с INDEXED колонкой id.
+            CreateTableNode ct;
+            ct.table = {"", "users"};
+            ct.columns.push_back({"id",   ColType::INT,    true,  true,  std::nullopt});  // INDEXED
+            ct.columns.push_back({"name", ColType::STRING, true,  false, std::nullopt});
+            exec.execute(ct);
+
+            InsertNode ins;
+            ins.table = {"", "users"};
+            ins.rows = {
+                {Value::makeInt(1),  Value::makeString("Anya")},
+                {Value::makeInt(5),  Value::makeString("Petya")},
+                {Value::makeInt(10), Value::makeString("Alex")},
+                {Value::makeInt(20), Value::makeString("Bob")},
+            };
+            exec.execute(ins);
+
+            // WHERE id == 5 — должен использовать индекс, результат: Petya.
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+
+                auto colRef = std::make_unique<ColumnRefNode>();
+                colRef->column = "id";
+                auto lit = std::make_unique<IntLiteralNode>();
+                lit->value = 5;
+                auto where = std::make_unique<BinaryOpNode>();
+                where->op = BinaryOpNode::Op::EQ;
+                where->left = std::move(colRef);
+                where->right = std::move(lit);
+                sel.where = std::move(where);
+
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"id\": 5, \"name\": \"Petya\"}]"),
+                        "WHERE id == 5 (через индекс)");
+            }
+
+            // WHERE id BETWEEN 5 AND 15 — индекс, полуинтервал.
+            // Должны попасть id=5 и id=10 (15 не включительно).
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+
+                auto colRef = std::make_unique<ColumnRefNode>();
+                colRef->column = "id";
+                auto loLit = std::make_unique<IntLiteralNode>();
+                loLit->value = 5;
+                auto hiLit = std::make_unique<IntLiteralNode>();
+                hiLit->value = 15;
+                auto where = std::make_unique<BetweenNode>();
+                where->expr = std::move(colRef);
+                where->lower = std::move(loLit);
+                where->upper = std::move(hiLit);
+                sel.where = std::move(where);
+
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"id\": 5, \"name\": \"Petya\"}, "
+                                    "{\"id\": 10, \"name\": \"Alex\"}]"),
+                        "WHERE id BETWEEN 5 AND 15 (через индекс)");
+            }
+
+            // WHERE name == "Anya" — name НЕ индексирована, должен пройти полный скан.
+            // Результат должен быть тот же, но логика другая.
+            {
+                SelectNode sel;
+                sel.table = {"", "users"};
+                sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+
+                auto colRef = std::make_unique<ColumnRefNode>();
+                colRef->column = "name";
+                auto lit = std::make_unique<StringLiteralNode>();
+                lit->value = "Anya";
+                auto where = std::make_unique<BinaryOpNode>();
+                where->op = BinaryOpNode::Op::EQ;
+                where->left = std::move(colRef);
+                where->right = std::move(lit);
+                sel.where = std::move(where);
+
+                std::string json = exec.execute(sel);
+                EXPECT_EQ(json,
+                        std::string("[{\"id\": 1, \"name\": \"Anya\"}]"),
+                        "WHERE name == \"Anya\" (полный скан, не индексирована)");
+            }
+        }
+
+        SECTION("Доп. 10: DEFAULT значения для колонок");
+        {
+            DBMS dbms2;
+            Executor exec(dbms2);
+            CreateDatabaseNode cdb; cdb.name = "d";
+            exec.execute(cdb);
+            UseDatabaseNode udb; udb.name = "d";
+            exec.execute(udb);
+
+            // CREATE TABLE t (id int NOT_NULL, status string DEFAULT "active", count int DEFAULT 0)
+            CreateTableNode ct;
+            ct.table = {"", "t"};
+            ct.columns.push_back({"id", ColType::INT, true, false, std::nullopt});
+            ct.columns.push_back({"status", ColType::STRING, false, false,
+                                std::optional<std::string>("active")});
+            ct.columns.push_back({"count", ColType::INT, false, false,
+                                std::optional<std::string>("0")});
+            exec.execute(ct);
+
+            // INSERT с пропуском status и count — должны взять DEFAULT.
+            {
+                InsertNode ins;
+                ins.table = {"", "t"};
+                ins.columns = {"id"};
+                ins.rows = {{Value::makeInt(1)}};
+                exec.execute(ins);
+            }
+
+            SelectNode sel;
+            sel.table = {"", "t"};
+            sel.columns.push_back({true, "", std::nullopt, SelectColumnNode::Aggregate::NONE});
+            std::string json = exec.execute(sel);
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"status\": \"active\", \"count\": 0}]"),
+                    "INSERT с пропусками → DEFAULT значения");
+
+            // INSERT с явным status — должен перебить DEFAULT.
+            {
+                InsertNode ins;
+                ins.table = {"", "t"};
+                ins.columns = {"id", "status"};
+                ins.rows = {{Value::makeInt(2), Value::makeString("disabled")}};
+                exec.execute(ins);
+            }
+
+            json = exec.execute(sel);
+            EXPECT_EQ(json,
+                    std::string("[{\"id\": 1, \"status\": \"active\", \"count\": 0}, "
+                                "{\"id\": 2, \"status\": \"disabled\", \"count\": 0}]"),
+                    "явное значение перебивает DEFAULT");
+
+            // CREATE TABLE с DEFAULT "abc" для INT-колонки — должно бросить.
+            {
+                CreateTableNode bad;
+                bad.table = {"", "bad"};
+                bad.columns.push_back({"id", ColType::INT, false, false,
+                                    std::optional<std::string>("abc")});
+                EXPECT_THROW(exec.execute(bad), "DEFAULT \"abc\" для INT — ошибка");
+            }
+        }
+
         return failures;
 
     } catch (const std::exception& e) {
