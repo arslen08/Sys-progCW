@@ -13,8 +13,6 @@ target_include_directories(dbms PRIVATE include)
 
 enable_testing()
 
-enable_testing()
-
 file(GLOB TEST_SOURCES tests/*.cpp)
 foreach(TEST_FILE ${TEST_SOURCES})
     get_filename_component(TEST_NAME ${TEST_FILE} NAME_WE)

@@ -62,3 +62,12 @@ Database& DBMS::currentDatabase() {
     }
     return *it->second;
 }
+
+std::vector<std::string> DBMS::databaseNames() const {
+    std::vector<std::string> names;
+    names.reserve(databases_.size());
+    for (const auto& [name, _] : databases_) {
+        names.push_back(name);
+    }
+    return names;
+}
