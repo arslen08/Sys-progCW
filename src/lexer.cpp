@@ -41,29 +41,6 @@ Token Lexer::readIdentifierOrKeyword() {
     std::string upper = word;
     std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
 
-    if (upper == "NOT") {
-        std::size_t savedPos  = pos_;
-        std::size_t savedLine = line_;
-        skipWhitespace();
-        if (current() == '_') {
-            std::string rest;
-            std::size_t tmpPos = pos_;
-            while (tmpPos < input_.size() &&
-                   (std::isalnum(static_cast<unsigned char>(input_[tmpPos])) ||
-                    input_[tmpPos] == '_')) {
-                rest += input_[tmpPos++];
-            }
-            std::string restUpper = rest;
-            std::transform(restUpper.begin(), restUpper.end(), restUpper.begin(), ::toupper);
-            if (restUpper == "_NULL") {
-                pos_ = tmpPos;
-                return Token{TokenType::KW_NOT_NULL, "", 0, startLine};
-            }
-        }
-        pos_  = savedPos;
-        line_ = savedLine;
-    }
-
     if (isKeyword(upper)) {
         return Token{keywordType(upper), "", 0, startLine};
     }
@@ -169,7 +146,8 @@ bool Lexer::isKeyword(const std::string& upper) {
         {"TABLE",    TokenType::KW_TABLE},    {"DATABASE", TokenType::KW_DATABASE},
         {"USE",      TokenType::KW_USE},      {"AS",       TokenType::KW_AS},
         {"AND",      TokenType::KW_AND},      {"OR",       TokenType::KW_OR},
-        {"NOT",      TokenType::KW_NOT},      {"BETWEEN",  TokenType::KW_BETWEEN},
+        {"NOT",      TokenType::KW_NOT},      {"NOT_NULL", TokenType::KW_NOT_NULL},
+        {"BETWEEN",  TokenType::KW_BETWEEN},
         {"LIKE",     TokenType::KW_LIKE},     {"NULL",     TokenType::KW_NULL},
         {"INT",      TokenType::KW_INT},      {"STRING",   TokenType::KW_STRING},
         {"INDEXED",  TokenType::KW_INDEXED},  {"DEFAULT",  TokenType::KW_DEFAULT},
@@ -190,7 +168,8 @@ TokenType Lexer::keywordType(const std::string& upper) {
         {"TABLE",    TokenType::KW_TABLE},    {"DATABASE", TokenType::KW_DATABASE},
         {"USE",      TokenType::KW_USE},      {"AS",       TokenType::KW_AS},
         {"AND",      TokenType::KW_AND},      {"OR",       TokenType::KW_OR},
-        {"NOT",      TokenType::KW_NOT},      {"BETWEEN",  TokenType::KW_BETWEEN},
+        {"NOT",      TokenType::KW_NOT},      {"NOT_NULL", TokenType::KW_NOT_NULL},
+        {"BETWEEN",  TokenType::KW_BETWEEN},
         {"LIKE",     TokenType::KW_LIKE},     {"NULL",     TokenType::KW_NULL},
         {"INT",      TokenType::KW_INT},      {"STRING",   TokenType::KW_STRING},
         {"INDEXED",  TokenType::KW_INDEXED},  {"DEFAULT",  TokenType::KW_DEFAULT},

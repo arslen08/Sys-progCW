@@ -36,7 +36,9 @@ bool Parser::match(TokenType type) {
 
 NodePtr Parser::parse() {
     NodePtr stmt = parseStatement();
-    consume(TokenType::SEMICOLON);
+    // Точка с запятой опциональна — она разделитель команд,
+    // а REPL уже режет по ней. Если осталась — съедаем.
+    match(TokenType::SEMICOLON);
     return stmt;
 }
 
