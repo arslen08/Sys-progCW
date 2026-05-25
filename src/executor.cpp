@@ -318,7 +318,136 @@ std::string Executor::handleSelect(const SelectNode& node) {
     Table& table = resolveTable(node.table);
     const auto& fullSchema = table.columns();
 
-    // Формирует JSON: SELECT * / конкретные колонки / алиасы.
+    // Сначала собираем отфильтрованные строки (с WHERE или без, через индекс или сканом).
+    auto getFilteredRows = [&]() -> std::vector<Row> {
+        if (!node.where) {
+            return table.rows();
+        }
+        auto indexed = tryUseIndex(*node.where, table);
+        if (indexed) {
+            std::vector<Row> filtered;
+            filtered.reserve(indexed->size());
+            for (std::size_t row_id : *indexed) {
+                if (row_id < table.rows().size()) {
+                    filtered.push_back(table.rows()[row_id]);
+                }
+            }
+            return filtered;
+        }
+        std::vector<Row> filtered;
+        for (const Row& row : table.rows()) {
+            if (evalWhere(*node.where, row, fullSchema)) {
+                filtered.push_back(row);
+            }
+        }
+        return filtered;
+    };
+
+    std::vector<Row> filtered = getFilteredRows();
+
+    // Проверяем — есть ли среди выбранных колонок агрегаты.
+    bool hasAggregate = false;
+    bool hasNonAggregate = false;
+    for (const SelectColumnNode& sel : node.columns) {
+        if (sel.isStar) {
+            hasNonAggregate = true;
+        } else if (sel.aggregate != SelectColumnNode::Aggregate::NONE) {
+            hasAggregate = true;
+        } else {
+            hasNonAggregate = true;
+        }
+    }
+
+    // Смешивать агрегаты и обычные колонки нельзя (SQL-семантика).
+    if (hasAggregate && hasNonAggregate) {
+        throw std::runtime_error(
+            "SELECT: нельзя смешивать агрегаты и обычные колонки");
+    }
+
+    // --- АГРЕГАТНЫЙ ПУТЬ ---
+    if (hasAggregate) {
+        // Готовим выходную схему и одну строку с агрегатами.
+        std::vector<Column> outSchema;
+        std::vector<Value>  outRow;
+        outSchema.reserve(node.columns.size());
+        outRow.reserve(node.columns.size());
+
+        for (const SelectColumnNode& sel : node.columns) {
+            // Имя в JSON: алиас если есть, иначе "SUM(col)", "COUNT(col)", "AVG(col)".
+            std::string aggName;
+            switch (sel.aggregate) {
+                case SelectColumnNode::Aggregate::SUM:   aggName = "SUM";   break;
+                case SelectColumnNode::Aggregate::COUNT: aggName = "COUNT"; break;
+                case SelectColumnNode::Aggregate::AVG:   aggName = "AVG";   break;
+                default: aggName = ""; break;
+            }
+            std::string outName = sel.alias.has_value()
+                ? *sel.alias
+                : (aggName + "(" + sel.name + ")");
+
+            // Находим индекс колонки в схеме.
+            auto idx = table.columnIndex(sel.name);
+            if (!idx) {
+                throw std::runtime_error(
+                    "SELECT: нет колонки \"" + sel.name +
+                    "\" в таблице \"" + table.name() + "\"");
+            }
+            const Column& srcCol = fullSchema[*idx];
+
+            // SUM и AVG работают только с INT.
+            if ((sel.aggregate == SelectColumnNode::Aggregate::SUM ||
+                 sel.aggregate == SelectColumnNode::Aggregate::AVG) &&
+                srcCol.type() != DataType::Int) {
+                throw std::runtime_error(
+                    "SELECT: " + aggName + " работает только с INT-колонками");
+            }
+
+            // Считаем агрегат по отфильтрованным строкам.
+            long long sum   = 0;
+            long long count = 0;
+            for (const Row& row : filtered) {
+                const Value& v = row.at(*idx);
+                if (v.isNull()) continue;  // NULL игнорируется в агрегатах
+                ++count;
+                if (sel.aggregate == SelectColumnNode::Aggregate::SUM ||
+                    sel.aggregate == SelectColumnNode::Aggregate::AVG) {
+                    sum += v.asInt();
+                }
+            }
+
+            // Формируем результат.
+            Value result = Value::makeNull();
+            DataType outType = DataType::Int;
+            switch (sel.aggregate) {
+                case SelectColumnNode::Aggregate::SUM:
+                    result = Value::makeInt(static_cast<int>(sum));
+                    break;
+                case SelectColumnNode::Aggregate::COUNT:
+                    result = Value::makeInt(static_cast<int>(count));
+                    break;
+                case SelectColumnNode::Aggregate::AVG:
+                    // Деление на 0 → 0 (упрощение).
+                    if (count == 0) {
+                        result = Value::makeInt(0);
+                    } else {
+                        result = Value::makeInt(static_cast<int>(sum / count));
+                    }
+                    break;
+                default:
+                    break;
+            }
+
+            outSchema.push_back(Column(outName, outType));
+            outRow.push_back(result);
+        }
+
+        // Возвращаем JSON с одной строкой.
+        std::vector<Row> outRows;
+        outRows.emplace_back(std::move(outRow));
+        return rowsToJson(outRows, outSchema);
+    }
+
+    // --- ОБЫЧНЫЙ ПУТЬ (как было раньше) ---
     auto buildJson = [&](const std::vector<Row>& rows) -> std::string {
         if (node.columns.size() == 1 && node.columns[0].isStar) {
             return rowsToJson(rows, fullSchema);
@@ -357,30 +486,6 @@ std::string Executor::handleSelect(const SelectNode& node) {
         return rowsToJson(outRows, outSchema);
     };
 
-    // Нет WHERE — все строки.
-    if (!node.where) {
-        return buildJson(table.rows());
-    }
-
-    // Пробуем через индекс. Если не получилось — полный скан.
-    auto indexed = tryUseIndex(*node.where, table);
-    if (indexed) {
-        std::vector<Row> filtered;
-        filtered.reserve(indexed->size());
-        for (std::size_t row_id : *indexed) {
-            if (row_id < table.rows().size()) {
-                filtered.push_back(table.rows()[row_id]);
-            }
-        }
-        return buildJson(filtered);
-    }
-
-    std::vector<Row> filtered;
-    for (const Row& row : table.rows()) {
-        if (evalWhere(*node.where, row, fullSchema)) {
-            filtered.push_back(row);
-        }
-    }
     return buildJson(filtered);
 }
 
