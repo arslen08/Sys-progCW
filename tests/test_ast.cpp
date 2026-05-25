@@ -168,10 +168,10 @@ void test_insert() {
 
     CHECK(node->rows.size()    == 2);
     CHECK(node->columns.size() == 2);
-    CHECK(node->rows[0][0].getInt()    == 1);
-    CHECK(node->rows[0][1].getString() == "Alice");
-    CHECK(node->rows[1][0].getInt()    == 2);
-    CHECK(node->rows[1][1].getString() == "Bob");
+    CHECK(node->rows[0][0].asInt()    == 1);
+    CHECK(node->rows[0][1].asString() == "Alice");
+    CHECK(node->rows[1][0].asInt()    == 2);
+    CHECK(node->rows[1][1].asString() == "Bob");
 }
 
 void test_select_star() {

@@ -152,7 +152,7 @@ bool Lexer::isKeyword(const std::string& upper) {
         {"INT",      TokenType::KW_INT},      {"STRING",   TokenType::KW_STRING},
         {"INDEXED",  TokenType::KW_INDEXED},  {"DEFAULT",  TokenType::KW_DEFAULT},
         {"SUM",      TokenType::KW_SUM},      {"COUNT",    TokenType::KW_COUNT},
-        {"AVG",      TokenType::KW_AVG},
+        {"AVG",      TokenType::KW_AVG},      {"REVERT",   TokenType::KW_REVERT},
     };
     return kw.count(upper) > 0;
 }
@@ -174,7 +174,7 @@ TokenType Lexer::keywordType(const std::string& upper) {
         {"INT",      TokenType::KW_INT},      {"STRING",   TokenType::KW_STRING},
         {"INDEXED",  TokenType::KW_INDEXED},  {"DEFAULT",  TokenType::KW_DEFAULT},
         {"SUM",      TokenType::KW_SUM},      {"COUNT",    TokenType::KW_COUNT},
-        {"AVG",      TokenType::KW_AVG},
+        {"AVG",      TokenType::KW_AVG},      {"REVERT",   TokenType::KW_REVERT},
     };
     return kw.at(upper);
 }

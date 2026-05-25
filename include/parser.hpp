@@ -35,6 +35,7 @@ private:
     NodePtr parseUpdate();
     NodePtr parseDelete();
     NodePtr parseSelect();
+    NodePtr parseRevert();
 
     TableRefNode     parseTableRef();
     ColumnDefNode    parseColumnDef();

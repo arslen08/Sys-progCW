@@ -2,6 +2,7 @@
 
 #include "column.hpp"
 #include "iindex.hpp"
+#include "journal.hpp"
 #include "row.hpp"
 
 #include <memory>
@@ -25,6 +26,10 @@ public:
     void deleteRows(const std::vector<std::size_t>& rowIndices);
     void replaceRow(std::size_t rowIdx, Row newRow);
 
+    void insertRowSilent(Row row);
+    void deleteRowsSilent(const std::vector<std::size_t>& rowIndices);
+    void replaceRowSilent(std::size_t rowIdx, Row newRow);
+
     const IIndex* getIndex(const std::string& colName) const;
     IIndex*       getIndex(const std::string& colName);
 
@@ -34,6 +39,9 @@ public:
 
     void rebuildIndexes();
 
+    void setJournal(IJournal* j) { journal_ = j; }
+    IJournal* journal() const { return journal_; }
+
 private:
     void validateRow(const Row& row) const;
 
@@ -41,4 +49,6 @@ private:
     std::vector<Column>                                        columns_;
     std::vector<Row>                                           rows_;
     std::unordered_map<std::string, std::unique_ptr<IIndex>>   indexes_;
+
+    IJournal* journal_ = nullptr;
 };

@@ -116,3 +116,8 @@ struct SelectNode : ASTNode {
     TableRefNode table;
     NodePtr where;
 };
+
+struct RevertNode : ASTNode {
+    TableRefNode table;
+    std::string  timestamp;
+};

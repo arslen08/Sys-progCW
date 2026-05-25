@@ -64,6 +64,7 @@ NodePtr Parser::parseStatement() {
         case TokenType::KW_UPDATE: consume(); return parseUpdate();
         case TokenType::KW_DELETE: consume(); return parseDelete();
         case TokenType::KW_SELECT: consume(); return parseSelect();
+        case TokenType::KW_REVERT: consume(); return parseRevert();
         default:
             throw ParseError("Неизвестная команда на строке " +
                              std::to_string(t.line));
@@ -395,4 +396,12 @@ NodePtr Parser::parseValue() {
     }
     throw ParseError("Ожидалось значение или имя колонки на строке " +
                      std::to_string(peek().line));
+}
+
+NodePtr Parser::parseRevert() {
+    auto node   = std::make_unique<RevertNode>();
+    node->table = parseTableRef();
+    Token ts    = consume(TokenType::STR_LITERAL);
+    node->timestamp = ts.strVal;
+    return node;
 }
