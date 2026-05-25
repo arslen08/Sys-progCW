@@ -1,7 +1,7 @@
-#include "executor.hpp"
+#include "../include/executor.hpp"
 
-#include "iindex.hpp"
-#include "json_writer.hpp"
+#include "../include/iindex.hpp"
+#include "../include/json_writer.hpp"
 
 #include <regex>
 #include <stdexcept>

@@ -92,8 +92,8 @@ void test_insert_single_row() {
     CHECK(n->table.table     == "users");
     CHECK(n->columns.size()  == 2);
     CHECK(n->rows.size()     == 1);
-    CHECK(n->rows[0][0].getInt()    == 1);
-    CHECK(n->rows[0][1].getString() == "Alice");
+    CHECK(n->rows[0][0].asInt()    == 1);
+    CHECK(n->rows[0][1].asString() == "Alice");
 }
 
 void test_insert_multiple_rows() {
@@ -101,8 +101,8 @@ void test_insert_multiple_rows() {
     auto* n   = dynamic_cast<InsertNode*>(node.get());
     CHECK(n != nullptr);
     CHECK(n->rows.size()            == 2);
-    CHECK(n->rows[1][0].getInt()    == 2);
-    CHECK(n->rows[1][1].getString() == "Bob");
+    CHECK(n->rows[1][0].asInt()    == 2);
+    CHECK(n->rows[1][1].asString() == "Bob");
 }
 
 void test_insert_with_null() {

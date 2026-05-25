@@ -1,5 +1,5 @@
-#include "table.hpp"
-#include "index/bstar_tree_index.hpp"
+#include "../include/table.hpp"
+#include "../include/index/bstar_tree_index.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -23,7 +23,7 @@ std::optional<std::size_t> Table::columnIndex(const std::string& colName) const 
     return std::nullopt;
 }
 
-void Table::insertRow(Row row) {
+void Table::insertRowSilent(Row row) {
     validateRow(row);
 
     std::size_t row_id = rows_.size();
@@ -56,6 +56,14 @@ void Table::insertRow(Row row) {
     rows_.push_back(std::move(row));
 }
 
+void Table::insertRow(Row row) {
+    Row copy = Row(std::vector<Value>(row.values()));
+    insertRowSilent(std::move(row));
+    if (journal_) {
+        journal_->logInsert(name_, copy);
+    }
+}
+
 void Table::validateRow(const Row& row) const {
     if (row.size() != columns_.size()) {
         throw std::runtime_error(
@@ -85,7 +93,7 @@ void Table::validateRow(const Row& row) const {
     }
 }
 
-void Table::deleteRows(const std::vector<std::size_t>& rowIndices) {
+void Table::deleteRowsSilent(const std::vector<std::size_t>& rowIndices) {
     for (auto it = rowIndices.rbegin(); it != rowIndices.rend(); ++it) {
         std::size_t idx = *it;
         if (idx >= rows_.size()) {
@@ -102,6 +110,17 @@ void Table::deleteRows(const std::vector<std::size_t>& rowIndices) {
         rows_.erase(rows_.begin() + idx);
     }
     rebuildIndexes();
+}
+
+void Table::deleteRows(const std::vector<std::size_t>& rowIndices) {
+    if (journal_) {
+        for (std::size_t idx : rowIndices) {
+            if (idx < rows_.size()) {
+                journal_->logDelete(name_, idx, rows_[idx]);
+            }
+        }
+    }
+    deleteRowsSilent(rowIndices);
 }
 
 void Table::rebuildIndexes() {
@@ -123,7 +142,7 @@ void Table::rebuildIndexes() {
     }
 }
 
-void Table::replaceRow(std::size_t rowIdx, Row newRow) {
+void Table::replaceRowSilent(std::size_t rowIdx, Row newRow) {
     if (rowIdx >= rows_.size()) {
         throw std::runtime_error("Table::replaceRow: row index out of range");
     }
@@ -155,6 +174,18 @@ void Table::replaceRow(std::size_t rowIdx, Row newRow) {
     }
 
     rows_[rowIdx] = std::move(newRow);
+}
+
+void Table::replaceRow(std::size_t rowIdx, Row newRow) {
+    if (rowIdx >= rows_.size()) {
+        throw std::runtime_error("Table::replaceRow: row index out of range");
+    }
+    Row oldCopy = Row(std::vector<Value>(rows_[rowIdx].values()));
+    Row newCopy = Row(std::vector<Value>(newRow.values()));
+    replaceRowSilent(rowIdx, std::move(newRow));
+    if (journal_) {
+        journal_->logReplace(name_, rowIdx, oldCopy, newCopy);
+    }
 }
 
 const IIndex* Table::getIndex(const std::string& colName) const {
