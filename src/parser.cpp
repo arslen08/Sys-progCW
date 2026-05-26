@@ -1,4 +1,5 @@
 #include "../include/parser.hpp"
+#include "../include/string_pool.hpp"
 #include <unordered_map>
 
 Parser::Parser(std::vector<Token> tokens)
@@ -379,8 +380,9 @@ NodePtr Parser::parseValue() {
         return node;
     }
     if (check(TokenType::STR_LITERAL)) {
-        auto node   = std::make_unique<StringLiteralNode>();
-        node->value = consume().strVal;
+        auto node = std::make_unique<StringLiteralNode>();
+        std::string raw = consume().strVal;
+        node->value = StringPool::instance().intern(raw);
         return node;
     }
     if (check(TokenType::IDENTIFIER)) {
