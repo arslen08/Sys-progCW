@@ -21,7 +21,7 @@ struct IntLiteralNode : ASTNode {
 };
 
 struct StringLiteralNode : ASTNode {
-    std::string value;
+    const std::string* value = nullptr;
 };
 
 struct BinaryOpNode : ASTNode {

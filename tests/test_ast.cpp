@@ -1,4 +1,5 @@
 #include "../include/ast.hpp"
+#include "../include/string_pool.hpp"
 #include <iostream>
 
 static int passed = 0;
@@ -21,8 +22,8 @@ void test_literals() {
     CHECK(i->value == 42);
 
     auto s = std::make_unique<StringLiteralNode>();
-    s->value = "hello";
-    CHECK(s->value == "hello");
+    s->value = StringPool::instance().intern("hello");
+    CHECK(*s->value == "hello");
 }
 
 void test_column_ref() {
