@@ -1,12 +1,14 @@
 #include "../../include/network/server.hpp"
 #include "../../include/lexer.hpp"
 #include "../../include/parser.hpp"
+#include "../../include/telemetry.hpp"
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <cstring>
 #include <iostream>
+#include <chrono>
 
 namespace network {
 
@@ -25,19 +27,17 @@ public:
             buf[n] = '\0';
             buffer += buf;
             
-            // Ищем конец команды по \n
             size_t pos = buffer.find('\n');
             if (pos == std::string::npos) continue;
             
             std::string sql = buffer.substr(0, pos);
             buffer = buffer.substr(pos + 1);
             
-            // Убираем пробелы
             while (!sql.empty() && sql.back() == '\r') sql.pop_back();
             
             if (sql.empty()) continue;
             
-            std::cout << "SQL: " << sql << std::endl;
+            auto start = std::chrono::steady_clock::now();
             
             std::string result;
             std::string error;
@@ -54,6 +54,10 @@ public:
                     error = e.what();
                 }
             }
+            
+            auto end = std::chrono::steady_clock::now();
+            double latencyMs = std::chrono::duration<double, std::milli>(end - start).count();
+            Telemetry::instance().recordQuery(latencyMs, !error.empty());
             
             std::string response;
             if (error.empty()) {
@@ -73,7 +77,6 @@ private:
     Server* server_;
 };
 
-// Остальной код Server без изменений
 Server::Server(uint16_t port, const std::string& dataDir, const std::string& journalFile)
     : port_(port), dataDir_(dataDir), journalFile_(journalFile), running_(false), serverFd_(-1), executor_(dbms_) {
     storage_ = std::make_unique<Storage>(dataDir_);
@@ -123,12 +126,17 @@ void Server::start() {
     running_ = true;
     std::cout << "Server started on port " << port_ << std::endl;
     
+    Telemetry::instance().start();
+    
     std::thread acceptThread(&Server::acceptClients, this);
     acceptThread.detach();
 }
 
 void Server::stop() {
     if (!running_) return;
+    
+    Telemetry::instance().stop();
+    
     running_ = false;
     if (serverFd_ >= 0) close(serverFd_);
     saveData();
