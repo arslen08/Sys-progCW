@@ -13,6 +13,16 @@
 
 namespace network {
 
+static std::string trim(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r'))
+        ++start;
+    size_t end = s.size();
+    while (end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r'))
+        --end;
+    return s.substr(start, end - start);
+}
+
 class Server::ClientSession {
 public:
     ClientSession(int fd, Server* server) : fd_(fd), server_(server) {}
@@ -22,24 +32,23 @@ public:
         std::string buffer;
         
         while (server_->isRunning()) {
-            int n = read(fd_, buf, sizeof(buf) - 1);
+            int n = read(fd_, buf, sizeof(buf)-1);
             if (n <= 0) break;
-            buf[n] = '\0';
+            buf[n]='\0';
             buffer += buf;
             
             size_t pos = buffer.find('\n');
             if (pos == std::string::npos) continue;
             
             std::string sql = buffer.substr(0, pos);
-            buffer = buffer.substr(pos + 1);
-            while (!sql.empty() && sql.back() == '\r') sql.pop_back();
+            buffer = buffer.substr(pos+1);
+            while (!sql.empty() && sql.back()=='\r') sql.pop_back();
             if (sql.empty()) continue;
             
-            // Асинхронный запрос
-            if (sql.find("__ASYNC__ ") == 0) {
+            // --- Асинхронный запрос ---
+            if (sql.find("__ASYNC__ ")==0) {
                 std::string realSql = sql.substr(10);
-                while (!realSql.empty() && realSql.front() == ' ') realSql.erase(0,1);
-                while (!realSql.empty() && realSql.back() == ' ') realSql.pop_back();
+                realSql = trim(realSql);
                 
                 std::string currentDb;
                 {
@@ -47,10 +56,9 @@ public:
                     try {
                         if (server_->dbms_.hasCurrentDatabase())
                             currentDb = server_->dbms_.currentDatabaseName();
-                    } catch (...) {}
+                    } catch(...){}
                 }
-                while (!currentDb.empty() && currentDb.front() == ' ') currentDb.erase(0,1);
-                while (!currentDb.empty() && currentDb.back() == ' ') currentDb.pop_back();
+                currentDb = trim(currentDb);
                 
                 std::string requestId = server_->executeAsync(realSql, currentDb);
                 std::string response = requestId + "\n";
@@ -58,22 +66,21 @@ public:
                 continue;
             }
             
-            // Статус асинхронного запроса
-            if (sql.find("__STATUS__ ") == 0) {
+            // --- Проверка статуса ---
+            if (sql.find("__STATUS__ ")==0) {
                 std::string requestId = sql.substr(10);
-                while (!requestId.empty() && requestId.front() == ' ') requestId.erase(0,1);
-                while (!requestId.empty() && requestId.back() == ' ') requestId.pop_back();
-                if (!requestId.empty() && requestId.back() == ';') requestId.pop_back();
+                requestId = trim(requestId);
+                if (!requestId.empty() && requestId.back()==';') requestId.pop_back();
+                
                 std::string result = server_->getAsyncResult(requestId);
                 std::string response = result + "\n";
                 write(fd_, response.c_str(), response.size());
                 continue;
             }
             
-            // Обычный синхронный запрос
+            // --- Обычный синхронный запрос ---
             auto start = std::chrono::steady_clock::now();
-            std::string result;
-            std::string error;
+            std::string result, error;
             {
                 std::lock_guard<std::mutex> lock(server_->dbmsMutex_);
                 try {
@@ -82,21 +89,12 @@ public:
                     Parser parser(std::move(tokens));
                     auto ast = parser.parse();
                     result = server_->executor_.execute(*ast);
-                    
-                    if (sql.find("USE ") == 0 || sql.find("use ") == 0) {
-                        std::string dbName = sql.substr(4);
-                        while (!dbName.empty() && (dbName.back() == ';' || dbName.back() == ' ' || dbName.back() == '\n' || dbName.back() == '\r'))
-                            dbName.pop_back();
-                        if (!dbName.empty()) {
-                            AsyncQueue::instance().setCurrentDatabase(dbName);
-                        }
-                    }
                 } catch (const std::exception& e) {
                     error = e.what();
                 }
             }
             auto end = std::chrono::steady_clock::now();
-            double latencyMs = std::chrono::duration<double, std::milli>(end - start).count();
+            double latencyMs = std::chrono::duration<double,std::milli>(end-start).count();
             Telemetry::instance().recordQuery(latencyMs, !error.empty());
             
             std::string response = error.empty() ? (result + "\n") : ("ERROR: " + error + "\n");
@@ -134,7 +132,7 @@ void Server::start() {
     if (running_) return;
     loadData();
     
-    AsyncQueue::instance().loadData(dataDir_);
+    AsyncQueue::instance().init(&dbms_, &executor_);
     
     serverFd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (serverFd_ < 0) throw std::runtime_error("Cannot create socket");

@@ -2,14 +2,15 @@
 
 #include <atomic>
 #include <condition_variable>
-#include <map>
-#include <memory>
-#include <mutex>
 #include <queue>
 #include <string>
 #include <unordered_map>
 #include <thread>
 #include <chrono>
+#include <mutex>
+
+class DBMS;
+class Executor;
 
 struct AsyncRequest {
     std::string requestId;
@@ -25,11 +26,12 @@ class AsyncQueue {
 public:
     static AsyncQueue& instance();
     
+    void init(DBMS* dbms, Executor* executor);
+    
     std::string submitRequest(const std::string& sql, const std::string& currentDb);
     AsyncRequest getRequestStatus(const std::string& requestId) const;
     void completeRequest(const std::string& requestId, const std::string& result, bool hasError = false);
-    void setCurrentDatabase(const std::string& dbName);
-    void loadData(const std::string& dataDir);
+    
     void start();
     void stop();
     
@@ -41,6 +43,9 @@ private:
     std::unordered_map<std::string, AsyncRequest> requests_;
     std::atomic<bool> running_{false};
     std::thread workerThread_;
+    
+    DBMS* dbms_ = nullptr;
+    Executor* executor_ = nullptr;
     
     void workerLoop();
     std::string generateGuid();

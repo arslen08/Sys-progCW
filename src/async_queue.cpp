@@ -3,20 +3,29 @@
 #include "../include/parser.hpp"
 #include "../include/executor.hpp"
 #include "../include/dbms.hpp"
-#include "../include/storage.hpp"
 #include <chrono>
 #include <random>
 #include <sstream>
 #include <iomanip>
 #include <iostream>
 
-static DBMS g_asyncDbms;
-static Executor g_asyncExecutor(g_asyncDbms);
-static std::string g_currentDbForAsync;
+static std::mutex g_asyncDbMutex;
+static std::string trim(const std::string& s) {
+    size_t start = 0;
+    while (start < s.size() && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r')) ++start;
+    size_t end = s.size();
+    while (end > start && (s[end-1] == ' ' || s[end-1] == '\t' || s[end-1] == '\r')) --end;
+    return s.substr(start, end - start);
+}
 
 AsyncQueue& AsyncQueue::instance() {
     static AsyncQueue queue;
     return queue;
+}
+
+void AsyncQueue::init(DBMS* dbms, Executor* executor) {
+    dbms_ = dbms;
+    executor_ = executor;
 }
 
 std::string AsyncQueue::generateGuid() {
@@ -46,15 +55,11 @@ std::string AsyncQueue::submitRequest(const std::string& sql, const std::string&
     req.sql = sql;
     req.status = "pending";
     req.createdAt = std::chrono::system_clock::now();
-    
-    std::string cleanDb = currentDb;
-    while (!cleanDb.empty() && cleanDb.front() == ' ') cleanDb.erase(0,1);
-    while (!cleanDb.empty() && cleanDb.back() == ' ') cleanDb.pop_back();
+    std::string cleanDb = trim(currentDb);
     req.result = "__DB__ " + cleanDb;
-    
     requests_[req.requestId] = req;
     pendingQueue_.push(req.requestId);
-    std::cout << "[Async] Submitted: " << req.requestId << " -> " << sql << " (db=" << cleanDb << ")" << std::endl;
+    std::cout << "[Async] Submitted: " << req.requestId << " -> " << sql << " (db='" << cleanDb << "')" << std::endl;
     cv_.notify_one();
     return req.requestId;
 }
@@ -82,20 +87,12 @@ void AsyncQueue::completeRequest(const std::string& requestId, const std::string
     std::cout << "[Async] Completed: " << requestId << std::endl;
 }
 
-void AsyncQueue::setCurrentDatabase(const std::string& dbName) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    g_currentDbForAsync = dbName;
-    std::cout << "[Async] Current database set to: " << dbName << std::endl;
-}
-
-void AsyncQueue::loadData(const std::string& dataDir) {
-    Storage storage(dataDir);
-    storage.loadAll(g_asyncDbms);
-    std::cout << "[Async] Loaded data from " << dataDir << std::endl;
-}
-
 void AsyncQueue::start() {
     if (running_) return;
+    if (!dbms_ || !executor_) {
+        std::cerr << "[Async] Cannot start: DBMS or Executor not set" << std::endl;
+        return;
+    }
     running_ = true;
     workerThread_ = std::thread(&AsyncQueue::workerLoop, this);
     std::cout << "[Async] Queue started" << std::endl;
@@ -122,29 +119,32 @@ void AsyncQueue::workerLoop() {
         if (requests_[requestId].result.find("__DB__ ") == 0) {
             dbName = requests_[requestId].result.substr(6);
         }
+        dbName = trim(dbName);
         lock.unlock();
         
-        std::cout << "[Async] Processing: " << requestId << " -> " << sql << " (db=" << dbName << ")" << std::endl;
+        std::cout << "[Async] Processing: " << requestId << " -> " << sql << " (db='" << dbName << "')" << std::endl;
+        
         std::string result;
         bool hasError = false;
         try {
-            std::string cleanDb = dbName;
-            while (!cleanDb.empty() && cleanDb.front() == ' ') cleanDb.erase(0,1);
-            while (!cleanDb.empty() && cleanDb.back() == ' ') cleanDb.pop_back();
-            if (!cleanDb.empty()) {
-                g_asyncDbms.useDatabase(cleanDb);
-                std::cout << "[Async] Using database: '" << cleanDb << "'" << std::endl;
+            std::lock_guard<std::mutex> dbLock(g_asyncDbMutex);
+            if (!dbName.empty()) {
+                dbms_->useDatabase(dbName);
+                std::cout << "[Async] Switched to database '" << dbName << "'" << std::endl;
             }
             Lexer lexer(sql);
             auto tokens = lexer.tokenize();
             Parser parser(std::move(tokens));
             auto ast = parser.parse();
-            result = g_asyncExecutor.execute(*ast);
+            result = executor_->execute(*ast);
         } catch (const std::exception& e) {
             result = e.what();
             hasError = true;
+            std::cerr << "[Async] Error: " << e.what() << std::endl;
         }
+        
         completeRequest(requestId, result, hasError);
+        
         lock.lock();
     }
 }
