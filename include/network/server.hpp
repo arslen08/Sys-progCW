@@ -23,6 +23,10 @@ public:
     void stop();
     bool isRunning() const { return running_; }
     
+    // Асинхронные методы
+    std::string executeAsync(const std::string& sql, const std::string& currentDb);
+    std::string getAsyncResult(const std::string& requestId);
+    
 private:
     class ClientSession;
     

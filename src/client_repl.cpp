@@ -54,9 +54,23 @@ static bool hasNonWhitespace(const std::string& s) {
     return false;
 }
 
+static bool isAsyncCommand(const std::string& cmd) {
+    std::string upper = cmd;
+    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+    return upper == "ASYNC" || upper.find("ASYNC ") == 0;
+}
+
+static bool isStatusCommand(const std::string& cmd) {
+    std::string upper = cmd;
+    std::transform(upper.begin(), upper.end(), upper.begin(), ::toupper);
+    return upper.find("STATUS ") == 0;
+}
+
 static void runInteractive(network::Client& client) {
     std::cout << "DBMS Client connected to server.\n";
     std::cout << "Type SQL commands, end each with ';'.\n";
+    std::cout << "Async commands: ASYNC <sql> - execute asynchronously\n";
+    std::cout << "Status check: STATUS <request_id> - get async result\n";
     std::cout << "Type '\\q' or press Ctrl+D to exit.\n\n";
     
     std::string buffer;
@@ -71,8 +85,27 @@ static void runInteractive(network::Client& client) {
                 for (const auto& cmd : splitBySemicolon(buffer)) {
                     if (hasNonWhitespace(cmd)) {
                         try {
-                            std::string result = client.execute(cmd);
-                            std::cout << result << std::endl;
+                            // Проверка на асинхронные команды
+                            if (isAsyncCommand(cmd)) {
+                                std::string sql = cmd.substr(6);
+                                if (sql.empty()) {
+                                    std::cout << "ERROR: ASYNC requires SQL command" << std::endl;
+                                } else {
+                                    std::string requestId = client.execute("__ASYNC__ " + sql);
+                                    std::cout << "Request ID: " << requestId << std::endl;
+                                }
+                            } else if (isStatusCommand(cmd)) {
+                                std::string requestId = cmd.substr(7);
+                                if (requestId.empty()) {
+                                    std::cout << "ERROR: STATUS requires request ID" << std::endl;
+                                } else {
+                                    std::string result = client.execute("__STATUS__ " + requestId);
+                                    std::cout << result << std::endl;
+                                }
+                            } else {
+                                std::string result = client.execute(cmd);
+                                std::cout << result << std::endl;
+                            }
                         } catch (const std::exception& e) {
                             std::cout << "ERROR: " << e.what() << std::endl;
                         }
@@ -116,8 +149,27 @@ static void runInteractive(network::Client& client) {
             for (const auto& cmd : splitBySemicolon(toExecute)) {
                 if (hasNonWhitespace(cmd)) {
                     try {
-                        std::string result = client.execute(cmd);
-                        std::cout << result << std::endl;
+                        // Проверка на асинхронные команды
+                        if (isAsyncCommand(cmd)) {
+                            std::string sql = cmd.substr(6);
+                            if (sql.empty()) {
+                                std::cout << "ERROR: ASYNC requires SQL command" << std::endl;
+                            } else {
+                                std::string requestId = client.execute("__ASYNC__ " + sql);
+                                std::cout << "Request ID: " << requestId << std::endl;
+                            }
+                        } else if (isStatusCommand(cmd)) {
+                            std::string requestId = cmd.substr(7);
+                            if (requestId.empty()) {
+                                std::cout << "ERROR: STATUS requires request ID" << std::endl;
+                            } else {
+                                std::string result = client.execute("__STATUS__ " + requestId);
+                                std::cout << result << std::endl;
+                            }
+                        } else {
+                            std::string result = client.execute(cmd);
+                            std::cout << result << std::endl;
+                        }
                     } catch (const std::exception& e) {
                         std::cout << "ERROR: " << e.what() << std::endl;
                     }
