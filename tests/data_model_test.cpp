@@ -7,6 +7,7 @@
 #include "json_writer.hpp"
 #include "ast.hpp"
 #include "executor.hpp"
+#include "string_pool.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -510,7 +511,7 @@ int main() {
                 upd.table = {"", "users"};
 
                 auto valNode = std::make_unique<StringLiteralNode>();
-                valNode->value = "Unknown";
+                valNode->value = StringPool::instance().intern("Unknown");
                 upd.assignments.emplace_back("name", std::move(valNode));
 
                 upd.where = nullptr;
@@ -760,7 +761,7 @@ int main() {
                 auto colRef = std::make_unique<ColumnRefNode>();
                 colRef->column = "name";
                 auto lit = std::make_unique<StringLiteralNode>();
-                lit->value = "Anya";
+                lit->value = StringPool::instance().intern("Anya");
                 auto where = std::make_unique<BinaryOpNode>();
                 where->op = BinaryOpNode::Op::EQ;
                 where->left = std::move(colRef);

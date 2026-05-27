@@ -169,7 +169,7 @@ Value Executor::evalExpression(const ASTNode& expr,
         return Value::makeInt(n->value);
     }
     if (auto* n = dynamic_cast<const StringLiteralNode*>(&expr)) {
-        return Value::makeString(n->value);
+        return Value::makeString(*n->value);
     }
     if (auto* n = dynamic_cast<const ColumnRefNode*>(&expr)) {
         for (std::size_t i = 0; i < schema.size(); ++i) {
@@ -275,7 +275,7 @@ Executor::tryUseIndex(const ASTNode& condition, const Table& table) {
         if (auto* l = dynamic_cast<const IntLiteralNode*>(litNode)) {
             key = Value::makeInt(l->value);
         } else if (auto* l = dynamic_cast<const StringLiteralNode*>(litNode)) {
-            key = Value::makeString(l->value);
+            key = Value::makeString(*l->value);
         } else {
             return std::nullopt;
         }
@@ -300,7 +300,7 @@ Executor::tryUseIndex(const ASTNode& condition, const Table& table) {
             if (auto* l = dynamic_cast<const IntLiteralNode*>(node))
                 return Value::makeInt(l->value);
             if (auto* l = dynamic_cast<const StringLiteralNode*>(node))
-                return Value::makeString(l->value);
+                return Value::makeString(*l->value);
             return std::nullopt;
         };
 

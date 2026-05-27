@@ -221,7 +221,7 @@ void test_select_aggregate() {
 }
 
 void test_update() {
-    auto val = std::make_unique<StringLiteralNode>(); val->value = "Bob";
+    auto val = std::make_unique<StringLiteralNode>(); val->value = StringPool::instance().intern("Bob");
     auto node         = std::make_unique<UpdateNode>();
     node->table.table = "users";
     node->assignments.emplace_back("name", std::move(val));
@@ -236,7 +236,7 @@ void test_update() {
 
     CHECK(node->assignments.size()    == 1);
     CHECK(node->assignments[0].first  == "name");
-    CHECK(dynamic_cast<StringLiteralNode*>(node->assignments[0].second.get())->value == "Bob");
+    CHECK(*dynamic_cast<StringLiteralNode*>(node->assignments[0].second.get())->value == "Bob");
     CHECK(node->where != nullptr);
 }
 
