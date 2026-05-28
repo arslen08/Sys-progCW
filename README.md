@@ -28,11 +28,17 @@ mkdir build && cd build
 cmake ..
 cmake --build .
 ```
-
-После сборки получаются три исполняемых файла:
-- `dbms` — основная программа
-- `data_model_test` — тесты ядра
-- `test_bstar` — тесты B*-дерева
+### Серверный режим
+ 
+```bash
+./dbms_server --port 5439 --data-dir ./data --journal ./logs/journal.bin
+```
+ ### Клиентский режим
+ 
+```bash
+./dbms_client --host localhost --port 5439
+```
+ 
 
 ## Запуск
 
@@ -84,36 +90,44 @@ REVERT users 2026.05.25-14:30:00.000;
 ## Структура проекта
 
 ```
-include/             заголовочные файлы
-├── value.hpp        Value (int / string / NULL)
-├── column.hpp       Column (описание колонки)
-├── row.hpp          Row (строка таблицы)
-├── table.hpp        Table
-├── database.hpp     Database
-├── dbms.hpp         DBMS
-├── ast.hpp          AST-узлы
-├── lexer.hpp        лексер
-├── parser.hpp       парсер
-├── executor.hpp     выполнение запросов
-├── json_writer.hpp  JSON-сериализация
-├── storage.hpp      сохранение/загрузка
-├── iindex.hpp       интерфейс индекса
-└── index/
-    ├── bstar_tree.hpp
-    └── bstar_tree_index.hpp
-
-src/                реализации
-tests/              юнит-тесты
-main.cpp            точка входа, REPL и batch
+Sys-progCW/
+├── include/
+│   ├── index/
+│   │   ├── bstar_tree.hpp          # B*-дерево (шаблонный класс)
+│   │   └── bstar_tree_index.hpp    # Реализация IIndex
+│   ├── network/
+│   │   ├── client.hpp
+│   │   └── server.hpp
+│   ├── ast.hpp                     # Узлы AST
+│   ├── lexer.hpp
+│   ├── parser.hpp
+│   ├── executor.hpp
+│   ├── iindex.hpp                  # Абстрактный интерфейс индекса
+│   ├── journal.hpp                 # Интерфейс IJournal
+│   ├── journal_storage.hpp         # WAL-журнал для REVERT
+│   ├── revert.hpp
+│   ├── storage.hpp
+│   ├── table.hpp
+│   ├── async_queue.hpp
+│   ├── telemetry.hpp
+│   └── string_pool.hpp
+├── src/                            # Реализации (.cpp)
+├── tests/
+│   ├── test_bstar.cpp
+│   ├── test_index_io.cpp
+│   ├── test_storage.cpp
+│   └── test_revert.cpp
+├── CMakeLists.txt
+└── .clang-format
 ```
 
 ## Команда и роли
 
 | Роль | Зона ответственности |
 |---|---|
-| Человек А | Лексер, парсер, AST, доп. 11 (AND/OR/скобки), доп. 2 (string interning), доп. 5 (heartbeat), доп. 9 (RBAC + JWT), часть доп. 3 (клиентская) |
-| Человек Б | Модель данных, executor, фильтрация WHERE, JSON, REPL, доп. 10 (DEFAULT), доп. 12 (агрегаты), доп. 7 (access logs), часть доп. 3 (координация) |
-| Человек В | B*-дерево, storage, доп. 1 (REVERT через журнал), часть доп. 3 (серверная), доп. 8 (метрики), доп. 4 (кластер), доп. 6 (асинхронность) |
+| Человек А | Лексер, парсер, AST, доп. 11 (AND/OR/скобки), доп. 2 (string interning), доп. 5 (heartbeat) |
+| Человек Б | Модель данных, executor, фильтрация WHERE, JSON, REPL, доп. 10 (DEFAULT), доп. 12 (агрегаты), доп. 7 (access logs) |
+| Человек В | B*-дерево, storage, доп. 1 (REVERT через журнал), часть доп. 3 (серверная), доп. 8 (метрики), доп. 6 (асинхронность) |
 
 ## Дополнительные задания
 
