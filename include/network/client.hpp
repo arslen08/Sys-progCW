@@ -18,13 +18,19 @@ public:
     
     std::string execute(const std::string& sql);
     
+    void setHostPort(const std::string& host, uint16_t port);
+    bool ping();
+    bool reconnect();
+    
 private:
-    bool sendMessage(const Message& msg);
-    Message receiveMessage();
+    bool sendRaw(const std::string& data);
+    std::string receiveRaw();
     
     int sockFd_;
     bool connected_;
     uint32_t nextMessageId_;
+    std::string host_;
+    uint16_t port_;
 };
 
 } // namespace network

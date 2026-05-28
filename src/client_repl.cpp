@@ -5,6 +5,8 @@
 #include <vector>
 #include <cctype>
 #include <algorithm>
+#include <chrono>
+#include <thread>
 
 static std::string trim(const std::string& s) {
     size_t start = 0;
@@ -66,15 +68,53 @@ static bool isStatusCommand(const std::string& cmd) {
     return upper.find("STATUS ") == 0;
 }
 
-static void runInteractive(network::Client& client) {
-    std::cout << "DBMS Client connected to server.\n";
+static void runInteractive(network::Client& client, const std::string& host, uint16_t port) {
+    std::cout << "DBMS Client connected to " << host << ":" << port << "\n";
     std::cout << "Type SQL commands, end each with ';'.\n";
     std::cout << "Async commands: ASYNC <sql> - execute asynchronously\n";
     std::cout << "Status check: STATUS <request_id> - get async result\n";
+    std::cout << "Heartbeat commands: \\heartbeat on/off (default on)\n";
     std::cout << "Type '\\q' or press Ctrl+D to exit.\n\n";
     
     std::string buffer;
+    int heartbeatInterval = 5;
+    auto lastHeartbeat = std::chrono::steady_clock::now();
+    bool heartbeatEnabled = true;
+    
     while (true) {
+        if (heartbeatEnabled && client.isConnected()) {
+            auto now = std::chrono::steady_clock::now();
+            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - lastHeartbeat).count();
+            
+            if (elapsed >= heartbeatInterval) {
+                lastHeartbeat = now;
+                try {
+                    std::cout << "[DEBUG] Sending ping..." << std::endl;
+                    if (!client.ping()) {
+                        std::cout << "\n[WARN] Server not responding, reconnecting..." << std::endl;
+                        client.disconnect();
+                        int retries = 0;
+                        while (!client.reconnect()) {
+                            if (retries >= 5) {
+                                std::cout << "[ERROR] Failed to reconnect after 5 attempts" << std::endl;
+                                break;
+                            }
+                            std::cout << "[WARN] Reconnect failed, retrying in 2 seconds..." << std::endl;
+                            std::this_thread::sleep_for(std::chrono::seconds(2));
+                            retries++;
+                        }
+                        if (client.isConnected()) {
+                            std::cout << "[INFO] Reconnected successfully." << std::endl;
+                        }
+                        std::cout << "dbms> ";
+                        std::cout.flush();
+                    }
+                } catch (const std::exception& e) {
+                    std::cout << "\n[ERROR] Heartbeat failed: " << e.what() << std::endl;
+                }
+            }
+        }
+        
         std::cout << (buffer.empty() ? "dbms> " : "    > ");
         std::cout.flush();
         
@@ -85,7 +125,12 @@ static void runInteractive(network::Client& client) {
                 for (const auto& cmd : splitBySemicolon(buffer)) {
                     if (hasNonWhitespace(cmd)) {
                         try {
-                            // Проверка на асинхронные команды
+                            if (!client.isConnected()) {
+                                if (!client.reconnect()) {
+                                    std::cout << "ERROR: Not connected to server" << std::endl;
+                                    continue;
+                                }
+                            }
                             if (isAsyncCommand(cmd)) {
                                 std::string sql = cmd.substr(6);
                                 if (sql.empty()) {
@@ -121,6 +166,19 @@ static void runInteractive(network::Client& client) {
             break;
         }
         
+        if (line == "\\heartbeat off") {
+            heartbeatEnabled = false;
+            std::cout << "Heartbeat disabled\n";
+            continue;
+        }
+        
+        if (line == "\\heartbeat on") {
+            heartbeatEnabled = true;
+            lastHeartbeat = std::chrono::steady_clock::now();
+            std::cout << "Heartbeat enabled\n";
+            continue;
+        }
+        
         bool lineHasContent = hasNonWhitespace(line);
         if (lineHasContent || !buffer.empty()) {
             buffer += line;
@@ -149,7 +207,12 @@ static void runInteractive(network::Client& client) {
             for (const auto& cmd : splitBySemicolon(toExecute)) {
                 if (hasNonWhitespace(cmd)) {
                     try {
-                        // Проверка на асинхронные команды
+                        if (!client.isConnected()) {
+                            if (!client.reconnect()) {
+                                std::cout << "ERROR: Not connected to server" << std::endl;
+                                continue;
+                            }
+                        }
                         if (isAsyncCommand(cmd)) {
                             std::string sql = cmd.substr(6);
                             if (sql.empty()) {
@@ -210,12 +273,14 @@ int main(int argc, char* argv[]) {
     
     try {
         network::Client client;
+        client.setHostPort(host, port);
+        
         if (!client.connect(host, port)) {
             std::cerr << "Failed to connect to " << host << ":" << port << std::endl;
-            return 1;
+            std::cerr << "Starting in offline mode. Type '\\q' to exit.\n";
         }
         
-        runInteractive(client);
+        runInteractive(client, host, port);
         
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;

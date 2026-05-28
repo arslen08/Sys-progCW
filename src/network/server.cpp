@@ -44,6 +44,10 @@ public:
             buffer = buffer.substr(pos+1);
             while (!sql.empty() && sql.back()=='\r') sql.pop_back();
             if (sql.empty()) continue;
+            if (sql == "PING") {
+                write(fd_, "PONG\n", 5);
+                continue;
+            }
             
             // --- Асинхронный запрос ---
             if (sql.find("__ASYNC__ ")==0) {
