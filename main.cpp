@@ -222,8 +222,11 @@ int main(int argc, char* argv[]) {
                          "логирование отключено\n";
         }
 
-        DBMS     dbms;
-        Executor exec(dbms);
+        DBMS dbms;
+        Storage storage("data");
+        storage.loadAll(dbms);
+        JournalStorage journal("data/journal.log");
+        Executor exec(dbms, &journal, &storage);
 
         if (argc == 1) {
             runInteractive(exec);

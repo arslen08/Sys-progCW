@@ -2,13 +2,17 @@
 
 #include "ast.hpp"
 #include "dbms.hpp"
+#include "storage.hpp"
+#include "journal_storage.hpp"
+#include "revert.hpp"
 
 #include <string>
 #include <optional>
 
 class Executor {
 public:
-    explicit Executor(DBMS& dbms) : dbms_(dbms) {}
+    explicit Executor(DBMS& dbms, JournalStorage* journal = nullptr, Storage* storage = nullptr)
+    : dbms_(dbms), journal_(journal), storage_(storage) {}
 
     std::string execute(const ASTNode& node);
 
@@ -30,6 +34,9 @@ private:
     std::string handleDropTable     (const DropTableNode& node);
     std::string handleInsert        (const InsertNode& node);
     std::string handleSelect        (const SelectNode& node);
+    std::string handleDelete(const DeleteNode& node);
+    std::string handleUpdate(const UpdateNode& node);
+    std::string handleRevert(const RevertNode& node);
 
     // Вычисление выражений и WHERE.
     Value evalExpression(const ASTNode& expr,
@@ -39,7 +46,7 @@ private:
                    const Row& row,
                    const std::vector<Column>& schema);
 
-    DBMS& dbms_;
+    
 
     // Пытается оптимизировать WHERE через индекс. Если получилось —
     // возвращает список row_id подходящих строк. Если нет (условие не сводится
@@ -48,6 +55,10 @@ private:
     std::optional<std::vector<std::size_t>>
     tryUseIndex(const ASTNode& condition, const Table& table);
 
-    std::string handleDelete(const DeleteNode& node);
-    std::string handleUpdate(const UpdateNode& node);
+    void saveAfterModify(const TableRefNode& ref);
+
+    DBMS& dbms_;
+    JournalStorage* journal_ = nullptr;
+    Storage* storage_ = nullptr;
+    
 };

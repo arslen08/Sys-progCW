@@ -1,3 +1,4 @@
+#include <filesystem>
 #include "storage.hpp"
 #include "index/bstar_tree_index.hpp"
 
@@ -234,4 +235,13 @@ void Storage::loadTable(Database& db, const std::string& tblFile) const {
     if (!allIndexesLoaded) {
         table.rebuildIndexes();
     }
+}
+
+void Storage::removeTable(const std::string& dbName, const std::string& tblName) const {
+    std::remove(tblPath(dbName, tblName).c_str());
+    // удаляем индексные файлы если есть — можно через glob или просто игнорировать
+}
+
+void Storage::removeDatabase(const std::string& dbName) const {
+    std::filesystem::remove_all(dbDir(dbName));
 }

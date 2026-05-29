@@ -15,6 +15,8 @@ public:
 
     void saveTable(const std::string& dbName, const Table& table) const;
     void loadTable(Database& db, const std::string& tblFile) const;
+    void removeTable(const std::string& dbName, const std::string& tblName) const;
+    void removeDatabase(const std::string& dbName) const;
 
 private:
     std::string dataDir_;

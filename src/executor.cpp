@@ -2,6 +2,7 @@
 
 #include "../include/iindex.hpp"
 #include "../include/json_writer.hpp"
+#include "revert.hpp"
 
 #include <regex>
 #include <stdexcept>
@@ -36,6 +37,9 @@ std::string Executor::execute(const ASTNode& node) {
     }
     if (auto* n = dynamic_cast<const UpdateNode*>(&node)) {
         return handleUpdate(*n);
+    }
+    if (auto* n = dynamic_cast<const RevertNode*>(&node)) {
+        return handleRevert(*n);
     }
     throw std::runtime_error(
         std::string("Executor: неизвестный тип AST-узла: ") + typeid(node).name());
@@ -81,6 +85,9 @@ Column Executor::makeColumn(const ColumnDefNode& def) {
 
 std::string Executor::handleCreateDatabase(const CreateDatabaseNode& node) {
     dbms_.createDatabase(node.name);
+    if (storage_) {
+        storage_->saveDatabase(dbms_.getDatabase(node.name));
+    }
     return "OK";
 }
 
@@ -103,11 +110,15 @@ std::string Executor::handleCreateTable(const CreateTableNode& node) {
         schema.push_back(makeColumn(def));
     }
     db.createTable(node.table.table, std::move(schema));
+    saveAfterModify(node.table);
     return "OK";
 }
 
 std::string Executor::handleDropTable(const DropTableNode& node) {
     Database& db = resolveDatabase(node.table);
+    if (storage_) {
+        storage_->removeTable(db.name(), node.table.table);
+    }
     db.dropTable(node.table.table);
     return "OK";
 }
@@ -158,6 +169,7 @@ std::string Executor::handleInsert(const InsertNode& node) {
         }
         table.insertRow(Row(std::move(full)));
     }
+    saveAfterModify(node.table);
     return "OK";
 }
 
@@ -500,6 +512,7 @@ std::string Executor::handleDelete(const DeleteNode& node) {
     }
 
     table.deleteRows(toDelete);
+    saveAfterModify(node.table);
     return "OK";
 }
 
@@ -533,5 +546,22 @@ std::string Executor::handleUpdate(const UpdateNode& node) {
 
         table.replaceRow(i, std::move(newRow));
     }
+    saveAfterModify(node.table);
+    return "OK";
+}
+
+void Executor::saveAfterModify(const TableRefNode& ref) {
+    if (!storage_) return;
+    Database& db = resolveDatabase(ref);
+    storage_->saveTable(db.name(), db.getTable(ref.table));
+}
+
+std::string Executor::handleRevert(const RevertNode& node) {
+    if (!journal_)
+        throw std::runtime_error("REVERT: журнал не подключён");
+    Database& db = resolveDatabase(node.table);
+    auto tp = Revert::parseTimestamp(node.timestamp);
+    Revert::revertTable(db, node.table.table, tp, *journal_);
+    saveAfterModify(node.table);
     return "OK";
 }
