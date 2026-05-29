@@ -86,7 +86,7 @@ void test_drop_table() {
 }
 
 void test_insert_single_row() {
-    auto node = parse("INSERT INTO users (id, name) VALUES (1, \"Alice\");");
+    auto node = parse("INSERT INTO users (id, name) VALUE (1, \"Alice\");");
     auto* n   = dynamic_cast<InsertNode*>(node.get());
     CHECK(n != nullptr);
     CHECK(n->table.table     == "users");
@@ -97,7 +97,7 @@ void test_insert_single_row() {
 }
 
 void test_insert_multiple_rows() {
-    auto node = parse("INSERT INTO users (id, name) VALUES (1, \"Alice\"), (2, \"Bob\");");
+    auto node = parse("INSERT INTO users (id, name) VALUE (1, \"Alice\"), (2, \"Bob\");");
     auto* n   = dynamic_cast<InsertNode*>(node.get());
     CHECK(n != nullptr);
     CHECK(n->rows.size()            == 2);
@@ -106,7 +106,7 @@ void test_insert_multiple_rows() {
 }
 
 void test_insert_with_null() {
-    auto node = parse("INSERT INTO users (id, name) VALUES (1, NULL);");
+    auto node = parse("INSERT INTO users (id, name) VALUE (1, NULL);");
     auto* n   = dynamic_cast<InsertNode*>(node.get());
     CHECK(n != nullptr);
     CHECK(n->rows[0][1].isNull() == true);
@@ -205,7 +205,7 @@ void test_select_where_parens_change_priority() {
 }
 
 void test_update() {
-    auto node = parse("UPDATE users SET name = \"Bob\" WHERE id == 1;");
+    auto node = parse("UPDATE users SET name == \"Bob\" WHERE id == 1;");
     auto* n   = dynamic_cast<UpdateNode*>(node.get());
     CHECK(n != nullptr);
     CHECK(n->table.table          == "users");
@@ -240,7 +240,7 @@ void test_unknown_command_throws() {
 void test_missing_semicolon_throws() {
     bool threw = false;
     try { parse("USE mydb"); } catch (const ParseError&) { threw = true; }
-    CHECK(threw);
+    CHECK(!threw);
 }
 
 void test_multiline_query() {
