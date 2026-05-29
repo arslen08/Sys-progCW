@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <chrono>
 #include <thread>
+#include <atomic>
+#include <mutex>
+
 
 static std::string trim(const std::string& s) {
     size_t start = 0;
@@ -69,122 +72,97 @@ static bool isStatusCommand(const std::string& cmd) {
 }
 
 static void runInteractive(network::Client& client, const std::string& host, uint16_t port) {
-    std::cout << "DBMS Client connected to " << host << ":" << port << "\n";
     std::cout << "Type SQL commands, end each with ';'.\n";
     std::cout << "Async commands: ASYNC <sql> - execute asynchronously\n";
     std::cout << "Status check: STATUS <request_id> - get async result\n";
     std::cout << "Heartbeat commands: \\heartbeat on/off (default on)\n";
     std::cout << "Type '\\q' or press Ctrl+D to exit.\n\n";
-    
-    std::string buffer;
-    int heartbeatInterval = 5;
-    auto lastHeartbeat = std::chrono::steady_clock::now();
-    bool heartbeatEnabled = true;
-    
-    while (true) {
-        if (heartbeatEnabled && client.isConnected()) {
-            auto now = std::chrono::steady_clock::now();
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - lastHeartbeat).count();
-            
-            if (elapsed >= heartbeatInterval) {
-                lastHeartbeat = now;
-                try {
-                    std::cout << "[DEBUG] Sending ping..." << std::endl;
-                    if (!client.ping()) {
-                        std::cout << "\n[WARN] Server not responding, reconnecting..." << std::endl;
-                        client.disconnect();
-                        int retries = 0;
-                        while (!client.reconnect()) {
-                            if (retries >= 5) {
-                                std::cout << "[ERROR] Failed to reconnect after 5 attempts" << std::endl;
-                                break;
-                            }
-                            std::cout << "[WARN] Reconnect failed, retrying in 2 seconds..." << std::endl;
-                            std::this_thread::sleep_for(std::chrono::seconds(2));
-                            retries++;
+
+    // Защищает client между основным потоком и потоком heartbeat.
+    std::mutex client_mutex;
+    std::atomic<bool> heartbeat_enabled{true};
+    std::atomic<bool> shutdown{false};
+
+    // Фоновый поток: каждые 5 секунд пингует сервер, при потере связи
+    // пытается переподключиться (до 5 раз с паузой 2 секунды).
+    std::thread heartbeat_thread([&]() {
+        const int interval_seconds = 5;
+        while (!shutdown.load()) {
+            // Спим короткими интервалами по 200мс чтобы быстро среагировать
+            // на shutdown при выходе из программы.
+            for (int i = 0; i < interval_seconds * 5; ++i) {
+                if (shutdown.load()) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            if (!heartbeat_enabled.load()) continue;
+
+            std::lock_guard<std::mutex> lock(client_mutex);
+            if (!client.isConnected()) continue;
+
+            try {
+                if (!client.ping()) {
+                    std::cout << "\n[WARN] Server not responding, reconnecting...\n";
+                    std::cout.flush();
+                    client.disconnect();
+                    int retries = 0;
+                    while (!client.reconnect()) {
+                        if (retries >= 5) {
+                            std::cout << "[ERROR] Failed to reconnect after 5 attempts\n";
+                            std::cout.flush();
+                            break;
                         }
-                        if (client.isConnected()) {
-                            std::cout << "[INFO] Reconnected successfully." << std::endl;
-                        }
-                        std::cout << "dbms> ";
+                        std::cout << "[WARN] Reconnect failed, retrying in 2 seconds...\n";
+                        std::cout.flush();
+                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                        retries++;
+                        if (shutdown.load()) return;
+                    }
+                    if (client.isConnected()) {
+                        std::cout << "[INFO] Reconnected successfully.\ndbms> ";
                         std::cout.flush();
                     }
-                } catch (const std::exception& e) {
-                    std::cout << "\n[ERROR] Heartbeat failed: " << e.what() << std::endl;
                 }
+            } catch (const std::exception& e) {
+                std::cout << "\n[ERROR] Heartbeat failed: " << e.what() << "\n";
+                std::cout.flush();
             }
         }
-        
+    });
+
+    std::string buffer;
+    while (true) {
         std::cout << (buffer.empty() ? "dbms> " : "    > ");
         std::cout.flush();
-        
+
         std::string line;
         if (!std::getline(std::cin, line)) {
-            if (!buffer.empty()) {
-                std::cout << std::endl;
-                for (const auto& cmd : splitBySemicolon(buffer)) {
-                    if (hasNonWhitespace(cmd)) {
-                        try {
-                            if (!client.isConnected()) {
-                                if (!client.reconnect()) {
-                                    std::cout << "ERROR: Not connected to server" << std::endl;
-                                    continue;
-                                }
-                            }
-                            if (isAsyncCommand(cmd)) {
-                                std::string sql = cmd.substr(6);
-                                if (sql.empty()) {
-                                    std::cout << "ERROR: ASYNC requires SQL command" << std::endl;
-                                } else {
-                                    std::string requestId = client.execute("__ASYNC__ " + sql);
-                                    std::cout << "Request ID: " << requestId << std::endl;
-                                }
-                            } else if (isStatusCommand(cmd)) {
-                                std::string requestId = cmd.substr(7);
-                                if (requestId.empty()) {
-                                    std::cout << "ERROR: STATUS requires request ID" << std::endl;
-                                } else {
-                                    std::string result = client.execute("__STATUS__ " + requestId);
-                                    std::cout << result << std::endl;
-                                }
-                            } else {
-                                std::string result = client.execute(cmd);
-                                std::cout << result << std::endl;
-                            }
-                        } catch (const std::exception& e) {
-                            std::cout << "ERROR: " << e.what() << std::endl;
-                        }
-                    }
-                }
-            }
             std::cout << "\nBye!\n";
             break;
         }
-        
+
         if (line == "\\q") {
             std::cout << "Bye!\n";
             break;
         }
-        
+
         if (line == "\\heartbeat off") {
-            heartbeatEnabled = false;
+            heartbeat_enabled.store(false);
             std::cout << "Heartbeat disabled\n";
             continue;
         }
-        
+
         if (line == "\\heartbeat on") {
-            heartbeatEnabled = true;
-            lastHeartbeat = std::chrono::steady_clock::now();
+            heartbeat_enabled.store(true);
             std::cout << "Heartbeat enabled\n";
             continue;
         }
-        
+
         bool lineHasContent = hasNonWhitespace(line);
         if (lineHasContent || !buffer.empty()) {
             buffer += line;
             buffer += "\n";
         }
-        
+
         while (true) {
             bool hasSemicolon = false;
             bool inStr = false;
@@ -193,52 +171,52 @@ static void runInteractive(network::Client& client, const std::string& host, uin
                 else if (c == ';' && !inStr) { hasSemicolon = true; break; }
             }
             if (!hasSemicolon) break;
-            
+
             size_t lastSemi = std::string::npos;
             inStr = false;
             for (size_t i = 0; i < buffer.size(); ++i) {
                 if (buffer[i] == '"') inStr = !inStr;
                 else if (buffer[i] == ';' && !inStr) lastSemi = i;
             }
-            
+
             std::string toExecute = buffer.substr(0, lastSemi + 1);
             std::string remainder = buffer.substr(lastSemi + 1);
-            
+
             for (const auto& cmd : splitBySemicolon(toExecute)) {
-                if (hasNonWhitespace(cmd)) {
-                    try {
-                        if (!client.isConnected()) {
-                            if (!client.reconnect()) {
-                                std::cout << "ERROR: Not connected to server" << std::endl;
-                                continue;
-                            }
+                if (!hasNonWhitespace(cmd)) continue;
+                std::lock_guard<std::mutex> lock(client_mutex);
+                try {
+                    if (!client.isConnected()) {
+                        if (!client.reconnect()) {
+                            std::cout << "ERROR: Not connected to server\n";
+                            continue;
                         }
-                        if (isAsyncCommand(cmd)) {
-                            std::string sql = cmd.substr(6);
-                            if (sql.empty()) {
-                                std::cout << "ERROR: ASYNC requires SQL command" << std::endl;
-                            } else {
-                                std::string requestId = client.execute("__ASYNC__ " + sql);
-                                std::cout << "Request ID: " << requestId << std::endl;
-                            }
-                        } else if (isStatusCommand(cmd)) {
-                            std::string requestId = cmd.substr(7);
-                            if (requestId.empty()) {
-                                std::cout << "ERROR: STATUS requires request ID" << std::endl;
-                            } else {
-                                std::string result = client.execute("__STATUS__ " + requestId);
-                                std::cout << result << std::endl;
-                            }
-                        } else {
-                            std::string result = client.execute(cmd);
-                            std::cout << result << std::endl;
-                        }
-                    } catch (const std::exception& e) {
-                        std::cout << "ERROR: " << e.what() << std::endl;
                     }
+                    if (isAsyncCommand(cmd)) {
+                        std::string sql = cmd.substr(6);
+                        if (sql.empty()) {
+                            std::cout << "ERROR: ASYNC requires SQL command\n";
+                        } else {
+                            std::string requestId = client.execute("__ASYNC__ " + sql);
+                            std::cout << "Request ID: " << requestId << "\n";
+                        }
+                    } else if (isStatusCommand(cmd)) {
+                        std::string requestId = cmd.substr(7);
+                        if (requestId.empty()) {
+                            std::cout << "ERROR: STATUS requires request ID\n";
+                        } else {
+                            std::string result = client.execute("__STATUS__ " + requestId);
+                            std::cout << result << "\n";
+                        }
+                    } else {
+                        std::string result = client.execute(cmd);
+                        std::cout << result << "\n";
+                    }
+                } catch (const std::exception& e) {
+                    std::cout << "ERROR: " << e.what() << "\n";
                 }
             }
-            
+
             size_t firstNonWs = 0;
             while (firstNonWs < remainder.size()) {
                 char c = remainder[firstNonWs];
@@ -248,6 +226,12 @@ static void runInteractive(network::Client& client, const std::string& host, uin
             buffer = remainder.substr(firstNonWs);
             break;
         }
+    }
+
+    // Корректно завершаем фоновый поток
+    shutdown.store(true);
+    if (heartbeat_thread.joinable()) {
+        heartbeat_thread.join();
     }
 }
 

@@ -19,3 +19,5 @@ cmake-build-*/
 # Логи
 *.log
 *.tmpdata/
+data/
+data/
